@@ -1,5 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { getAuthUserId } from "@/lib/auth-user";
+import { getCachedAuthUser } from "@/lib/auth-user";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { applyRecordFieldUpdate } from "@/lib/unconfirmed-records-query";
 
@@ -7,7 +7,9 @@ export const dynamic = "force-dynamic";
 
 /** حفظ خلية واحدة — Route Handler حتى تُحفظ التعديلات المتتالية بالتوازي بدلاً من طابور الـ Server Actions */
 export async function POST(req: NextRequest) {
-  const userId = await getAuthUserId();
+  // getUser: تحقق كامل من خادم Auth (نفس السلوك الأصلي) — هوية الموظف هنا تُكتب في الموظف المسؤول
+  const user = await getCachedAuthUser();
+  const userId = user?.id;
   if (!userId) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
 
   let body: { id?: unknown; field?: unknown; value?: unknown };

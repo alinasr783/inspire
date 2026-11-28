@@ -83,14 +83,29 @@ export function effectiveUpdates(raw: UnconfirmedRecord, updates: Record<string,
   return out;
 }
 
-async function persistRepairs(admin: Admin, repairs: Array<{ id: string; updates: Record<string, unknown> }>) {
+export type RepairItem = { id: string; updates: Record<string, unknown>; snapshot: UnconfirmedRecord };
+
+/**
+ * كتابة إصلاح مشروطة: لا تُطبَّق إلا لو ما زالت الأعمدة المُصلَحة بنفس القيم التي قرأناها.
+ * الإصلاح يقرأ دفعة صفوف ثم يكتبها لاحقاً؛ لو كتب موظف فيدباك أو عدّل خلية في هذه الأثناء
+ * كانت الكتابة القديمة تمسح تعديله (فيضيع الفيدباك/الموظف المسؤول).
+ */
+export function guardedRepairUpdate(admin: Admin, item: RepairItem) {
+  let q = admin.from("unconfirmed_records").update(item.updates).eq("id", item.id);
+  for (const key of Object.keys(item.updates)) {
+    if (key === "extra_data") continue;
+    const cur = (item.snapshot as Record<string, unknown>)[key];
+    q = cur == null ? q.is(key, null) : q.eq(key, cur as string);
+  }
+  if (item.snapshot.updated_by == null) q = q.is("updated_by", null);
+  else q = q.eq("updated_by", item.snapshot.updated_by);
+  return q;
+}
+
+async function persistRepairs(admin: Admin, repairs: RepairItem[]) {
   const CONCURRENCY = 10;
   for (let i = 0; i < repairs.length; i += CONCURRENCY) {
-    await Promise.allSettled(
-      repairs.slice(i, i + CONCURRENCY).map(({ id, updates }) =>
-        admin.from("unconfirmed_records").update(updates).eq("id", id)
-      )
-    );
+    await Promise.allSettled(repairs.slice(i, i + CONCURRENCY).map((item) => guardedRepairUpdate(admin, item)));
   }
 }
 
@@ -160,12 +175,12 @@ export async function fetchRecordsPage(
     cursor = chunkEnd + 1;
   }
 
-  const repairs: Array<{ id: string; updates: Record<string, unknown> }> = [];
+  const repairs: RepairItem[] = [];
   const rows = allRecords.map((raw) => {
     const { record, dbUpdates } = hydrateRecordFromExtraData(raw);
     if (raw.id) {
       const eff = effectiveUpdates(raw, dbUpdates);
-      if (Object.keys(eff).length > 0) repairs.push({ id: raw.id, updates: eff });
+      if (Object.keys(eff).length > 0) repairs.push({ id: raw.id, updates: eff, snapshot: raw });
     }
     return record;
   });

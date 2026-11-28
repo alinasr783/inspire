@@ -39,6 +39,12 @@ const COL_WIDTHS: Record<string, number> = {
   backup_feedback: 180,
 };
 const DEFAULT_WIDTH = 150;
+/** الحقول التي يعدّلها السيرفر تلقائياً عند تعديل حقل معيّن (تعيين الموظف المسؤول / تاريخ التواصل) */
+const DERIVED_FIELDS: Record<string, string[]> = {
+  last_feedback: ["assigned_employee", "last_contact_date"],
+  whatsapp_state: ["assigned_employee"],
+  backup_feedback: ["backup_employee", "last_contact_date"],
+};
 const MIN_WIDTH = 50;
 const CHECKBOX_WIDTH = 40;
 const ACTIONS_WIDTH = 120;
@@ -87,6 +93,8 @@ const CellDisplay = memo(({ col, record, locale, onEdit, onSave, employees }: { 
       <select value={val} onChange={(e) => onSave(e.target.value)}
         className="h-full w-full px-0 py-0 text-xs border-none outline-none bg-transparent cursor-pointer text-muted-foreground">
         <option value="">{t("selectEmployee")}</option>
+        {/* موظف مسجَّل لكنه ليس ضمن قائمة الموظفين المعتمدين — نعرضه بدلاً من ظهور الخانة فارغة */}
+        {val && !employees.some((e) => e.id === val) && <option value={val}>{val.slice(0, 8)}…</option>}
         {employees.map((e) => (
           <option key={e.id} value={e.id}>{e.name}</option>
         ))}
@@ -262,6 +270,10 @@ export function UploadsTable({ records: serverRecords, columns, locale, selectab
             if (pendingRef.current.has(`${sr.id}:${col.key}`)) {
               merged ??= { ...sr };
               merged[col.key] = (local as Record<string, unknown>)[col.key];
+              // الحقول التي تُملأ تلقائياً مع الفيدباك/الواتساب تبقى بقيمتها المتفائلة حتى ينتهي الحفظ
+              for (const dep of DERIVED_FIELDS[col.key] ?? []) {
+                merged[dep] = (local as Record<string, unknown>)[dep];
+              }
             }
           }
           if (merged) out = merged as UnconfirmedRecord;
@@ -360,12 +372,18 @@ export function UploadsTable({ records: serverRecords, columns, locale, selectab
     notifyCellEdit({ table: "unconfirmed_records", rowId: rid, field: key, action: "update" });
 
     saveUnconfirmedField(rid, key, val)
-      .then(() => {
-        // تثبيت القيمة في مصدر البيانات الأعلى حتى لا ترتد للقيمة القديمة قبل وصول حدث realtime
+      .then((serverUpdates) => {
+        // تثبيت القيم التي كتبها السيرفر فعلاً (الحقل + الموظف المسؤول + تاريخ التواصل) في مصدر البيانات
+        // حتى لا ترتد للقيم القديمة قبل وصول حدث realtime
         const confirmed: Record<string, unknown> = { [key]: (key === "assigned_employee" || key === "backup_employee") && val === "" ? null : val };
         if (shouldAutoAssign) confirmed.assigned_employee = userId;
         if (shouldAutoAssignBackup) confirmed.backup_employee = userId;
         if (shouldUpdateContactDate) confirmed.last_contact_date = todayDate;
+        for (const k of ["assigned_employee", "backup_employee", "last_contact_date", key]) {
+          if (k in serverUpdates) confirmed[k] = serverUpdates[k];
+        }
+        // نحدّث النسخة المحلية أيضاً بالقيم المؤكدة من السيرفر
+        setRecords((p) => p.map((r) => (r.id === rid ? { ...r, ...confirmed } as UnconfirmedRecord : r)));
         onRecordSavedRef.current?.(rid, confirmed as Partial<UnconfirmedRecord>);
         setPendingCell(pendKey, false);
       })

@@ -6,13 +6,15 @@ import * as XLSX from "xlsx";
 
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { getAuthUserId } from "@/lib/auth-user";
+import { getAuthUserId, getCachedAuthUser } from "@/lib/auth-user";
 import {
   applyRecordFieldUpdate,
   countRecords,
   effectiveUpdates,
   fetchRecordsPage,
+  guardedRepairUpdate,
   resolveFolderFileIds,
+  type RepairItem,
   runAfterResponse,
 } from "@/lib/unconfirmed-records-query";
 import {
@@ -324,9 +326,10 @@ export async function confirmUpload(data: {
 }
 
 export async function updateRecordField(recordId: string, field: string, value: string) {
-  const userId = await getAuthUserId();
-  if (!userId) throw new Error("unauthorized");
-  await applyRecordFieldUpdate(createAdminClient(), userId, recordId, field, value);
+  // التحقق الكامل من المستخدم (getUser) كما كان — الموظف المسؤول يُسجَّل بهوية مؤكدة من خادم Auth
+  const user = await getCachedAuthUser();
+  if (!user) throw new Error("unauthorized");
+  await applyRecordFieldUpdate(createAdminClient(), user.id, recordId, field, value);
 }
 
 export async function quickCreateRecord(): Promise<UnconfirmedRecord> {
@@ -361,7 +364,7 @@ export async function getRecord(recordId: string) {
   const eff = effectiveUpdates(record as UnconfirmedRecord, dbUpdates);
   if (Object.keys(eff).length > 0) {
     await runAfterResponse(async () => {
-      await admin.from("unconfirmed_records").update(eff).eq("id", recordId);
+      await guardedRepairUpdate(admin, { id: recordId, updates: eff, snapshot: record as UnconfirmedRecord });
     });
   }
   return hydrated;
@@ -515,20 +518,20 @@ export async function repairUnconfirmedRecordsFromExtraData(options?: {
     if (error || !rows || rows.length === 0) break;
 
     scanned += rows.length;
-    const toUpdate: Array<{ id: string; updates: Record<string, unknown> }> = [];
+    const toUpdate: RepairItem[] = [];
     for (const raw of rows as UnconfirmedRecord[]) {
       const { dbUpdates } = hydrateRecordFromExtraData(raw);
       const eff = effectiveUpdates(raw, dbUpdates);
       if (raw.id && Object.keys(eff).length > 0) {
-        toUpdate.push({ id: raw.id, updates: eff });
+        toUpdate.push({ id: raw.id, updates: eff, snapshot: raw });
       }
     }
 
     for (let i = 0; i < toUpdate.length; i += UPDATE_CONCURRENCY) {
       const slice = toUpdate.slice(i, i + UPDATE_CONCURRENCY);
       await Promise.allSettled(
-        slice.map(({ id, updates }) =>
-          admin.from("unconfirmed_records").update(updates).eq("id", id)
+        slice.map((item) =>
+          guardedRepairUpdate(admin, item)
         )
       );
       repaired += slice.length;

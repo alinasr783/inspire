@@ -2,7 +2,7 @@ import { redirect } from "next/navigation";
 import { Suspense } from "react";
 import { setRequestLocale } from "next-intl/server";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { getAuthUserId } from "@/lib/auth-user";
+import { getCachedAuthUser } from "@/lib/auth-user";
 import { fetchRecordsPage } from "@/lib/unconfirmed-records-query";
 import { UNCONFIRMED_PAGE_SIZE } from "@/lib/unconfirmed-constants";
 import { UnconfirmedDataClient } from "@/components/unconfirmed-data/unconfirmed-data-client";
@@ -18,8 +18,10 @@ export default async function UnconfirmedDataPage({
   setRequestLocale(locale);
   const sp = await searchParams;
 
-  const userId = await getAuthUserId();
-  if (!userId) redirect(`/${locale}/auth/login`);
+  // نفس نتيجة getUser التي جلبها الـ layout (React cache) — بدون رحلة إضافية
+  const user = await getCachedAuthUser();
+  if (!user) redirect(`/${locale}/auth/login`);
+  const userId = user.id;
 
   const admin = createAdminClient();
 

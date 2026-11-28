@@ -24,7 +24,8 @@ export async function fetchUnconfirmedRecords(query: RecordsQuery, signal?: Abor
   return res.json();
 }
 
-export async function saveUnconfirmedField(id: string, field: string, value: string): Promise<void> {
+/** يرجع الحقول التي كتبها السيرفر فعلاً (بما فيها الموظف المسؤول وتاريخ التواصل) */
+export async function saveUnconfirmedField(id: string, field: string, value: string): Promise<Record<string, unknown>> {
   const res = await fetch("/api/unconfirmed-records/field", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -35,6 +36,12 @@ export async function saveUnconfirmedField(id: string, field: string, value: str
     let msg = `update-failed:${res.status}`;
     try { msg = (await res.json()).error ?? msg; } catch { /* ignore */ }
     throw new Error(msg);
+  }
+  try {
+    const data = await res.json();
+    return (data?.updates ?? {}) as Record<string, unknown>;
+  } catch {
+    return {};
   }
 }
 
