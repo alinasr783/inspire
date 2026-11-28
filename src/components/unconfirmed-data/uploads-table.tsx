@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useState, useRef, useEffect, useCallback, useMemo, memo } from "react";
+import React, { useState, useRef, useEffect, useLayoutEffect, useCallback, useMemo, memo } from "react";
+import { useVirtualizer, defaultRangeExtractor, type Range } from "@tanstack/react-virtual";
 import { useTranslations } from "next-intl";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -13,7 +14,7 @@ import { HoverTip } from "@/components/unconfirmed-data/hover-tip";
 import { parseExtraData } from "@/lib/excel-parse";
 import { useRealtime } from "@/components/providers/realtime-provider";
 import { PresenceTd } from "@/components/realtime/presence-td";
-import { TableCellContextMenu, type CellInfo } from "@/components/realtime/table-cell-context-menu";
+import { TableCellContextMenu, reapplyTableStyles, type CellInfo } from "@/components/realtime/table-cell-context-menu";
 import { useTableCellKeyboard } from "@/hooks/use-table-cell-keyboard";
 import { useCellStyles } from "@/hooks/use-cell-styles";
 import { useCellNavigation } from "@/hooks/use-cell-navigation";
@@ -124,12 +125,14 @@ interface RowProps {
   onRowMouseEnter: (uid: string) => void;
   onCellMouseEnter: (uid: string, colKey: string) => void;
   employees: { id: string; name: string }[];
+  dataIndex: number;
+  measureRef: (el: HTMLTableRowElement | null) => void;
 }
 
-const Row = memo(function Row({ record, columns, locale, selectable, rowIndex, isSelected, isActive, activeColKey, editingKey, onToggle, onDelete, onCellEdit, onCellSave, onEditCancel, onContextMenu, onRowMouseEnter, onCellMouseEnter, employees }: RowProps) {
+const Row = memo(function Row({ dataIndex, measureRef, record, columns, locale, selectable, rowIndex, isSelected, isActive, activeColKey, editingKey, onToggle, onDelete, onCellEdit, onCellSave, onEditCancel, onContextMenu, onRowMouseEnter, onCellMouseEnter, employees }: RowProps) {
   const t = useTranslations("UnconfirmedData");
   return (
-    <tr className={`hover:bg-muted/30 ${isSelected ? "bg-primary/5" : ""} ${isActive ? "bg-primary/10 dark:bg-muted/40" : ""} scroll-mt-10`} data-row-id={record.id} onMouseEnter={() => onRowMouseEnter(record.id)}>
+    <tr ref={measureRef} data-index={dataIndex} className={`hover:bg-muted/30 ${isSelected ? "bg-primary/5" : ""} ${isActive ? "bg-primary/10 dark:bg-muted/40" : ""} scroll-mt-10`} data-row-id={record.id} onMouseEnter={() => onRowMouseEnter(record.id)}>
       {selectable && (
         <td className="border-b border-r px-2 py-2 align-middle">
           <input type="checkbox" checked={isSelected} onChange={() => onToggle(record.id)} className="h-4 w-4 cursor-pointer" />
@@ -164,7 +167,7 @@ const Row = memo(function Row({ record, columns, locale, selectable, rowIndex, i
   );
 });
 
-export function UploadsTable({ records: serverRecords, columns, locale, selectable, userId, employees, onPendingChange, onRecordSaved, onRecordsDeleted, onRecordCreated }: { records: UnconfirmedRecord[]; columns: Columns[]; locale: string; selectable?: boolean; userId: string; employees: { id: string; name: string }[]; onPendingChange?: (count: number) => void; onRecordSaved?: (id: string, updates: Partial<UnconfirmedRecord>) => void; onRecordsDeleted?: (ids: string[]) => void; onRecordCreated?: (record: UnconfirmedRecord) => void }) {
+export function UploadsTable({ records: serverRecords, columns, locale, selectable, userId, employees, onPendingChange, onRecordSaved, onRecordsDeleted, onRecordCreated, scrollRef }: { records: UnconfirmedRecord[]; columns: Columns[]; locale: string; selectable?: boolean; userId: string; employees: { id: string; name: string }[]; onPendingChange?: (count: number) => void; onRecordSaved?: (id: string, updates: Partial<UnconfirmedRecord>) => void; onRecordsDeleted?: (ids: string[]) => void; onRecordCreated?: (record: UnconfirmedRecord) => void; scrollRef?: React.RefObject<HTMLElement | null> }) {
   const t = useTranslations("UnconfirmedData");
   const { notifyCellEdit } = useRealtime();
   const [records, setRecords] = useState(serverRecords);
@@ -405,6 +408,59 @@ export function UploadsTable({ records: serverRecords, columns, locale, selectab
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
   }, [ctrlD, cellSave]);
+  // ---- Virtualization: نرسم الصفوف الظاهرة فقط (+ هامش) مهما كان عدد الصفوف المحمّلة ----
+  // كان الجدول يرسم كل الصفوف المحمّلة؛ بعد 1000-2000 صف تصبح عشرات الآلاف من الخلايا في الـ DOM
+  // فيصير السكرول والكتابة والتمرير بالماوس بطيئاً جداً.
+  const tbodyRef = useRef<HTMLTableSectionElement>(null);
+  const [scrollMargin, setScrollMargin] = useState(0);
+  const pinnedIndexesRef = useRef<number[]>([]);
+  const editingIndex = editing ? records.findIndex((r) => r.id === editing.rid) : -1;
+  const activeIndex = activeRowId ? records.findIndex((r) => r.id === activeRowId) : -1;
+  useEffect(() => {
+    // الصف الجاري تعديله أو النشط يبقى مرسوماً حتى لو خرج من الشاشة (لا يضيع التعديل)
+    pinnedIndexesRef.current = [editingIndex, activeIndex].filter((i) => i >= 0);
+  }, [editingIndex, activeIndex]);
+  const rangeExtractor = useCallback((range: Range) => {
+    const base = defaultRangeExtractor(range);
+    const extra = pinnedIndexesRef.current.filter((i) => i < range.count && !base.includes(i));
+    return extra.length ? [...base, ...extra].sort((a, b) => a - b) : base;
+  }, []);
+  const virtualizer = useVirtualizer({
+    count: records.length,
+    getScrollElement: () => scrollRef?.current ?? null,
+    estimateSize: () => 45,
+    overscan: 12,
+    scrollMargin,
+    rangeExtractor,
+    getItemKey: (i) => records[i]?.id ?? i,
+  });
+
+  // موضع بداية جسم الجدول داخل حاوية السكرول (فوقه الفلاتر وشريط التحديد)
+  useLayoutEffect(() => {
+    const scrollEl = scrollRef?.current;
+    const tbody = tbodyRef.current;
+    if (!scrollEl || !tbody) return;
+    const measure = () => {
+      const top = tbody.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top + scrollEl.scrollTop;
+      setScrollMargin((prev) => (Math.abs(prev - top) > 1 ? top : prev));
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(scrollEl);
+    if (tbody.parentElement) ro.observe(tbody.parentElement);
+    return () => ro.disconnect();
+  }, [scrollRef, records.length > 0, selectable]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const virtualItems = virtualizer.getVirtualItems();
+  const spacerSpan = columns.length + (selectable ? 3 : 2);
+  const firstVirtual = virtualItems[0]?.index ?? 0;
+  const lastVirtual = virtualItems[virtualItems.length - 1]?.index ?? 0;
+
+  // إعادة تطبيق تنسيقات الخلايا/الصفوف/الأعمدة على الصفوف التي ظهرت للتو
+  useLayoutEffect(() => {
+    if (containerRef.current) reapplyTableStyles("unconfirmed", containerRef.current);
+  }, [firstVirtual, lastVirtual, records, columns, containerRef]);
+
   if (records.length === 0) return <div className="px-3 py-12 text-center text-muted-foreground"><FileSpreadsheet className="mx-auto mb-2 h-8 w-8 opacity-50" />{t("empty")}</div>;
   const ed = editing;
 
@@ -444,13 +500,27 @@ export function UploadsTable({ records: serverRecords, columns, locale, selectab
               <th className="border-b px-3 py-2 text-start text-xs font-medium uppercase tracking-wide whitespace-nowrap">{t("actions")}</th>
             </tr>
           </thead>
-          <tbody>
-            {records.map((r, idx) => (
-              <Row key={r.id} record={r} columns={columns} locale={locale} selectable={!!selectable} rowIndex={idx + 1} isSelected={ss.has(r.id)}
+          <tbody ref={tbodyRef}>
+            {virtualItems.map((vi, k) => {
+              const r = records[vi.index];
+              if (!r) return null;
+              const idx = vi.index;
+              // فراغ بديل للصفوف غير المرسومة قبل هذا الصف (يحافظ على طول السكرول الصحيح)
+              const prevEnd = k === 0 ? scrollMargin : virtualItems[k - 1].end;
+              const gap = vi.start - prevEnd;
+              return (
+              <React.Fragment key={r.id}>
+              {gap > 0 && <tr aria-hidden="true"><td colSpan={spacerSpan} style={{ height: gap, padding: 0, border: 0 }} /></tr>}
+              <Row dataIndex={idx} measureRef={virtualizer.measureElement} record={r} columns={columns} locale={locale} selectable={!!selectable} rowIndex={idx + 1} isSelected={ss.has(r.id)}
                 editingKey={ed?.rid === r.id ? ed.key : null}
                 onToggle={tgl} onDelete={delOne} onCellEdit={cellEdit} onCellSave={cellSave} onEditCancel={editCancel} onContextMenu={handleContextMenu} onRowMouseEnter={handleRowMouseEnter} onCellMouseEnter={handleCellMouseEnter} isActive={activeRowId === r.id} activeColKey={activeRowId === r.id ? activeColKey : null} employees={employees}
               />
-            ))}
+              </React.Fragment>
+              );
+            })}
+            {virtualItems.length > 0 && (
+              <tr aria-hidden="true"><td colSpan={spacerSpan} style={{ height: Math.max(0, virtualizer.getTotalSize() - (virtualItems[virtualItems.length - 1].end - scrollMargin)), padding: 0, border: 0 }} /></tr>
+            )}
           </tbody>
         </table>
       </div>

@@ -388,7 +388,7 @@ export function UnconfirmedDataClient({ initialRecords, initialTotalCount, pageS
                 <span className="h-8 w-8 animate-spin rounded-full border-2 border-primary border-t-transparent" />
               </div>
             )}
-            <UploadsTable records={filteredRecords} columns={columns} locale={locale} selectable={true} userId={userId} employees={employees} onPendingChange={handlePendingChange} onRecordSaved={handleRecordSaved} onRecordsDeleted={handleRecordsDeleted} onRecordCreated={handleRecordCreated} />
+            <UploadsTable records={filteredRecords} columns={columns} locale={locale} selectable={true} userId={userId} employees={employees} onPendingChange={handlePendingChange} onRecordSaved={handleRecordSaved} onRecordsDeleted={handleRecordsDeleted} onRecordCreated={handleRecordCreated} scrollRef={scrollContainerRef} />
           </div>
           <div className="flex flex-col items-center gap-2 pt-4">
             <p className="text-xs text-muted-foreground tabular-nums">

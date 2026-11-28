@@ -121,8 +121,55 @@ export function getElementSelector(info: CellInfo, scope: "table" | "column" | "
   return `td[data-row-id="${info.rowId}"][data-col-key="${info.colKey}"]`;
 }
 
+/**
+ * سجل التنسيقات المطبّقة لكل جدول — التنسيقات تُطبّق مباشرة على عناصر DOM،
+ * فالصفوف التي تُرسم لاحقاً (التحميل التدريجي / الجداول الافتراضية virtualized)
+ * كانت تفقدها. reapplyTableStyles يعيد تطبيقها على العناصر الجديدة.
+ */
+const styleRegistry = new Map<string, Map<string, { selector: string; prop: string; value: string }>>();
+
+function recordStyle(table: string, selector: string, prop: string, value: string) {
+  let rules = styleRegistry.get(table);
+  if (!rules) { rules = new Map(); styleRegistry.set(table, rules); }
+  if (prop === "reset") {
+    for (const [k, r] of rules) if (r.selector === selector) rules.delete(k);
+    return;
+  }
+  const key = `${selector}|${prop}`;
+  if (!value) rules.delete(key);
+  else rules.set(key, { selector, prop, value });
+}
+
+function setStyleProp(h: HTMLElement, prop: string, value: string) {
+  if (prop === "fontSize") h.style.fontSize = value ? `${value}px` : "";
+  else if (prop === "fontWeight") h.style.fontWeight = value;
+  else if (prop === "color") h.style.color = value;
+  else if (prop === "backgroundColor") h.style.backgroundColor = value;
+  else if (prop === "border") h.style.border = value;
+  else if (prop === "borderStyle") h.style.borderStyle = value;
+  else if (prop === "borderColor") h.style.borderColor = value;
+  else if (prop === "borderWidth") h.style.borderWidth = value ? `${value}px` : "";
+  else if (prop === "textAlign") h.style.textAlign = value;
+  else if (prop === "verticalAlign") h.style.verticalAlign = value;
+}
+
+/** إعادة تطبيق تنسيقات جدول معيّن على العناصر الموجودة حالياً داخل root */
+export function reapplyTableStyles(table: string, root: ParentNode) {
+  const rules = styleRegistry.get(table);
+  if (!rules || rules.size === 0) return;
+  for (const { selector, prop, value } of rules.values()) {
+    if (selector === "table") continue; // عنصر الجدول نفسه لا يُعاد رسمه
+    root.querySelectorAll(selector).forEach((el) => setStyleProp(el as HTMLElement, prop, value));
+  }
+}
+
+export function clearTableStyleRegistry(table: string) {
+  styleRegistry.delete(table);
+}
+
 export function applyElStyle(info: CellInfo, scope: "table" | "column" | "row" | "cell", prop: string, value: string) {
   const selector = getElementSelector(info, scope);
+  recordStyle(info.table, selector, prop, value);
   document.querySelectorAll(selector).forEach((el) => {
     const h = el as HTMLElement;
     if (prop === "reset") { h.style.cssText = ""; return; }
@@ -351,6 +398,7 @@ export function TableCellContextMenu({ info, position, onClose, shortcut }: { in
     if (styleScope.current === "table") {
       const tableEl = getTableEl(info);
       if (tableEl) clearUserStyles(tableEl);
+      clearTableStyleRegistry(info.table);
       document.querySelectorAll(".inspire-display-no").forEach((el) => el.classList.remove("inspire-display-no"));
       document.querySelectorAll(".inspire-seriousness-highlight").forEach((el) => el.classList.remove("inspire-seriousness-highlight"));
       document.getElementById("inspire-display-no-css")?.remove();
