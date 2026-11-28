@@ -1,6 +1,6 @@
 "use client";
 
-import { RealtimeProvider, useRealtime } from "@/components/providers/realtime-provider";
+import { RealtimeProvider, useRemoteCursors } from "@/components/providers/realtime-provider";
 import { CursorsOverlay } from "@/components/realtime/cursors-overlay";
 import { DeviceTracker } from "@/components/devices/device-tracker";
 import { PendingCountProvider } from "@/components/providers/pending-count-provider";
@@ -10,7 +10,7 @@ type ConnectionState = "connected" | "connecting" | "disconnected";
 export { type ConnectionState };
 
 function RealtimeShell({ children }: { children: React.ReactNode }) {
-  const { cursors } = useRealtime();
+  const cursors = useRemoteCursors();
 
   return (
     <>

@@ -19,6 +19,8 @@ export function usePresence(user: {
   const [onlineUsers, setOnlineUsers] = useState<PresenceState[]>([]);
   const channelRef = useRef<RealtimeChannel | null>(null);
   const trackRef = useRef<PresenceState | null>(null);
+  const pageRef = useRef<string>("/");
+  const subscribedRef = useRef(false);
 
   const mergeStates = useCallback((state: RealtimePresenceState<PresenceState>): PresenceState[] => {
     const users: PresenceState[] = [];
@@ -52,6 +54,7 @@ export function usePresence(user: {
     };
 
     trackRef.current = presenceData;
+    pageRef.current = presenceData.page;
 
     const channel = supabase.channel(CHANNEL_NAME, {
       config: {
@@ -76,15 +79,29 @@ export function usePresence(user: {
       })
       .subscribe(async (status) => {
         if (status === "SUBSCRIBED") {
-          await channel.track(presenceData);
+          subscribedRef.current = true;
+          await channel.track(trackRef.current ?? presenceData);
         }
       });
 
     return () => {
+      subscribedRef.current = false;
       supabase.removeChannel(channel);
       channelRef.current = null;
     };
-  }, [user?.id, user?.firstName, user?.secondName, user?.email, user?.role, user?.page, user?.avatarUrl, mergeStates]);
+    // الصفحة الحالية لا تعيد إنشاء القناة — تُحدّث عبر track في التأثير التالي
+  }, [user?.id, user?.firstName, user?.secondName, user?.email, user?.role, user?.avatarUrl, mergeStates]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // تحديث الصفحة الحالية بدون هدم قناة الحضور وإعادة الاشتراك مع كل تنقّل
+  useEffect(() => {
+    const page = user?.page ?? "/";
+    if (!trackRef.current || pageRef.current === page) return;
+    pageRef.current = page;
+    trackRef.current = { ...trackRef.current, page };
+    if (subscribedRef.current && channelRef.current) {
+      void channelRef.current.track(trackRef.current);
+    }
+  }, [user?.page]);
 
   return {
     onlineUsers,

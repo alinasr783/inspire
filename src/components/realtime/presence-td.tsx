@@ -2,7 +2,7 @@
 
 import { memo } from "react";
 import { useCellPresence } from "@/components/providers/cell-presence-provider";
-import { useRealtime } from "@/components/providers/realtime-provider";
+import { useCellEditEvents } from "@/components/providers/realtime-provider";
 import { Tooltip, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip";
 import type { CellInfo } from "@/components/realtime/table-cell-context-menu";
 
@@ -19,12 +19,10 @@ export const PresenceTd = memo(function PresenceTd({
   onContextMenu?: (e: React.MouseEvent, info: CellInfo) => void;
 }) {
   const { cellPresences, broadcastHover, broadcastLeave } = useCellPresence();
-  const { cellEditEvents } = useRealtime();
+  // اشتراك في أحداث هذه الخلية فقط (بدلاً من سياق عام يعيد رسم كل الخلايا)
+  const editEvents = useCellEditEvents(rowId, colKey);
   const key = `${rowId}:${colKey}`;
   const users = cellPresences.get(key);
-  const editEvents = cellEditEvents.filter(
-    (e) => e.rowId === rowId && e.field === colKey
-  );
 
   const style = (() => {
     const shadows: string[] = [];
@@ -41,7 +39,7 @@ export const PresenceTd = memo(function PresenceTd({
     return { ...externalStyle, boxShadow: shadows.join(", ") };
   })();
 
-  const allUsers = users ?? [];
+  const allUsers = [...(users ?? [])];
   if (editEvents.length > 0) {
     allUsers.unshift({
       userId: editEvents[0].userId,

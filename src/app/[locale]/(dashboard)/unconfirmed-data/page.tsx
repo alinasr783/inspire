@@ -1,9 +1,9 @@
 import { redirect } from "next/navigation";
 import { Suspense } from "react";
 import { setRequestLocale } from "next-intl/server";
-import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { getRecords, getUnconfirmedRecordsCount } from "@/lib/unconfirmed-data-actions";
+import { getAuthUserId } from "@/lib/auth-user";
+import { fetchRecordsPage } from "@/lib/unconfirmed-records-query";
 import { UNCONFIRMED_PAGE_SIZE } from "@/lib/unconfirmed-constants";
 import { UnconfirmedDataClient } from "@/components/unconfirmed-data/unconfirmed-data-client";
 
@@ -18,9 +18,8 @@ export default async function UnconfirmedDataPage({
   setRequestLocale(locale);
   const sp = await searchParams;
 
-  const supabase = await createClient();
-  const { data: { user } } = await supabase.auth.getUser();
-  if (!user) redirect(`/${locale}/auth/login`);
+  const userId = await getAuthUserId();
+  if (!userId) redirect(`/${locale}/auth/login`);
 
   const admin = createAdminClient();
 
@@ -30,19 +29,17 @@ export default async function UnconfirmedDataPage({
     q: sp.q || undefined,
   };
 
-  // أول دفعة + العدد الإجمالي حتى تعرض الواجهة "عرض X من Y" بشكل صحيح
-  const [records, totalCount] = await Promise.all([
-    getRecords({ ...filters, limit: UNCONFIRMED_PAGE_SIZE, offset: 0 }),
-    getUnconfirmedRecordsCount(filters),
+  // أول دفعة + العدد الإجمالي في استعلام واحد، والموظفين بالتوازي
+  const [page, employeesRes] = await Promise.all([
+    fetchRecordsPage(admin, { ...filters, limit: UNCONFIRMED_PAGE_SIZE, offset: 0 }, true),
+    admin
+      .from("profiles")
+      .select("id, first_name, second_name")
+      .eq("approval_status", "approved")
+      .order("first_name", { ascending: true }),
   ]);
 
-  const { data: employees } = await admin
-    .from("profiles")
-    .select("id, first_name, second_name")
-    .eq("approval_status", "approved")
-    .order("first_name", { ascending: true });
-
-  const employeeList = (employees ?? []).map((e) => ({
+  const employeeList = (employeesRes.data ?? []).map((e) => ({
     id: e.id,
     name: [e.first_name, e.second_name].filter(Boolean).join(" ") || e.id,
   }));
@@ -50,11 +47,11 @@ export default async function UnconfirmedDataPage({
   return (
     <Suspense fallback={<div className="flex items-center justify-center py-20"><div className="h-6 w-6 animate-spin rounded-full border-2 border-primary border-t-transparent" /></div>}>
       <UnconfirmedDataClient
-        initialRecords={records}
-        initialTotalCount={totalCount}
+        initialRecords={page.rows}
+        initialTotalCount={page.total ?? page.rows.length}
         pageSize={UNCONFIRMED_PAGE_SIZE}
         locale={locale}
-        userId={user.id}
+        userId={userId}
         employees={employeeList}
       />
     </Suspense>

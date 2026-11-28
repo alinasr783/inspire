@@ -1,7 +1,7 @@
 import { redirect } from "next/navigation";
 import { getLocale } from "next-intl/server";
 import { cookies } from "next/headers";
-import { createClient } from "@/lib/supabase/server";
+import { getCachedAuthUser } from "@/lib/auth-user";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { Sidebar } from "@/components/layout/sidebar";
 import { Topbar } from "@/components/layout/topbar";
@@ -19,18 +19,21 @@ export default async function DashboardLayout({
 }: {
   children: React.ReactNode;
 }) {
-  const locale = await getLocale();
-  const supabase = await createClient();
-
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const [locale, user] = await Promise.all([getLocale(), getCachedAuthUser()]);
 
   if (!user) {
     redirect(`/${locale}/auth/login`);
   }
 
   const admin = createAdminClient();
+
+  // الاستعلامات المستقلة بالتوازي بدلاً من التتابع (كانت 5-6 رحلات متتالية قبل عرض أي صفحة)
+  const banPromise = getActiveBan(user.id);
+  const logoPromise = getCrmLogoUrl();
+  const cookiesPromise = cookies();
+  // تجنّب unhandled rejection لو حدث redirect قبل انتظارها
+  banPromise.catch(() => {});
+  logoPromise.catch(() => {});
 
   let profile: {
     approval_status: string;
@@ -61,12 +64,12 @@ export default async function DashboardLayout({
     redirect(`/${locale}/auth/pending`);
   }
 
-  const banInfo = await getActiveBan(user.id);
+  const banInfo = await banPromise;
   if (banInfo.is_banned) {
     redirect(`/${locale}/auth/banned`);
   }
 
-  const cookieStore = await cookies();
+  const cookieStore = await cookiesPromise;
   const isImpersonating = !!cookieStore.get(IMPERSONATE_COOKIE);
 
   const shellUser = {
@@ -78,16 +81,16 @@ export default async function DashboardLayout({
     avatarUrl: profile.avatar_url,
   };
 
-  let initialPending = 0;
-  if (profile.role === "admin") {
-    const { count } = await admin
-      .from("profiles")
-      .select("*", { count: "exact", head: true })
-      .eq("approval_status", "pending");
-    initialPending = count ?? 0;
-  }
-
-  const logoUrl = await getCrmLogoUrl();
+  const [initialPending, logoUrl] = await Promise.all([
+    profile.role === "admin"
+      ? admin
+          .from("profiles")
+          .select("id", { count: "exact", head: true })
+          .eq("approval_status", "pending")
+          .then(({ count }) => count ?? 0)
+      : Promise.resolve(0),
+    logoPromise,
+  ]);
 
   return (
     <DashboardClientShell user={shellUser} initialPending={initialPending}>

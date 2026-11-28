@@ -76,14 +76,34 @@ export type StyleChangePayload = {
 
 const STYLE_CHANNEL = "broadcast:inspire:celledits";
 
+type SharedChannel = ReturnType<ReturnType<typeof createSupabaseClient>["channel"]>;
+let _sharedEditChannel: SharedChannel | null = null;
+
+/** يسجّل RealtimeProvider قناته الدائمة هنا حتى يعاد استخدامها للإرسال بدل فتح قناة جديدة كل مرة */
+export function setSharedEditChannel(ch: SharedChannel | null) {
+  _sharedEditChannel = ch;
+}
+
 export async function broadcastStyleChange(payload: Omit<StyleChangePayload, "ts">) {
+  const message = { type: "broadcast" as const, event: "styleChange", payload: { ...payload, ts: Date.now() } };
+  if (_sharedEditChannel) {
+    await _sharedEditChannel.send(message);
+    return;
+  }
+  // احتياطي: لا توجد قناة مشتركة مسجّلة — نفتح قناة مؤقتة بنفس الاسم ونغلقها بعد الإرسال
   const supabase = createRealtimeClient();
+  const existing = supabase.getChannels().find((c) => c.topic === `realtime:${STYLE_CHANNEL}`);
+  if (existing) {
+    await existing.send(message);
+    return;
+  }
   const ch = supabase.channel(STYLE_CHANNEL);
-  return new Promise<void>((resolve) => {
+  await new Promise<void>((resolve) => {
+    const timeout = setTimeout(() => { supabase.removeChannel(ch); resolve(); }, 5000);
     ch.subscribe((status) => {
       if (status === "SUBSCRIBED") {
-        ch.send({ type: "broadcast", event: "styleChange", payload: { ...payload, ts: Date.now() } });
-        setTimeout(() => { supabase.removeChannel(ch); resolve(); }, 500);
+        clearTimeout(timeout);
+        void ch.send(message).finally(() => { supabase.removeChannel(ch); resolve(); });
       }
     });
   });

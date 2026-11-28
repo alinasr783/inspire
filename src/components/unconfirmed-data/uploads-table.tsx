@@ -1,14 +1,15 @@
 "use client";
 
-import React, { useState, useRef, useEffect, useCallback, memo } from "react";
+import React, { useState, useRef, useEffect, useCallback, useMemo, memo } from "react";
 import { useTranslations } from "next-intl";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Link } from "@/i18n/navigation";
 import { FileSpreadsheet, Trash2, Eye, Pencil } from "lucide-react";
-import { Tooltip, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip";
 import type { UnconfirmedRecord } from "@/lib/unconfirmed-data-actions";
-import { deleteRecords, updateRecordField, quickCreateRecord } from "@/lib/unconfirmed-data-actions";
+import { deleteRecords, quickCreateRecord } from "@/lib/unconfirmed-data-actions";
+import { saveUnconfirmedField } from "@/lib/unconfirmed-api-client";
+import { HoverTip } from "@/components/unconfirmed-data/hover-tip";
 import { parseExtraData } from "@/lib/excel-parse";
 import { useRealtime } from "@/components/providers/realtime-provider";
 import { PresenceTd } from "@/components/realtime/presence-td";
@@ -99,12 +100,13 @@ const CellDisplay = memo(({ col, record, locale, onEdit, onSave, employees }: { 
   const extraObj = col.extra ? parseExtraData(record.extra_data) : null;
   const v = col.extra ? extraObj?.[col.key] : (record as Record<string, unknown>)[col.key];
   const dv = v == null || v === "" ? "" : String(v);
+  // تلميح واحد مشترك للجدول كله (HoverTip) بدلاً من مكوّن Tooltip كامل لكل خلية
   if (col.extra) {
     if (!dv) return <span className="px-0 py-0 block truncate min-h-[1.25rem]">&nbsp;</span>;
-    return <Tooltip><TooltipTrigger><span className="px-0 py-0 block truncate">{dv}</span></TooltipTrigger><TooltipContent side="bottom" align="start" className="max-w-sm whitespace-pre-wrap break-words">{dv}</TooltipContent></Tooltip>;
+    return <span data-tip={dv} className="px-0 py-0 block truncate">{dv}</span>;
   }
   if (!dv) return <span onClick={onEdit} className="cursor-pointer hover:bg-muted/50 px-0 py-0 block truncate min-h-[1.25rem]">&nbsp;</span>;
-  return <Tooltip><TooltipTrigger><span onClick={onEdit} className="cursor-pointer hover:bg-muted/50 px-0 py-0 block truncate">{dv}</span></TooltipTrigger><TooltipContent side="bottom" align="start" className="max-w-sm whitespace-pre-wrap break-words">{dv}</TooltipContent></Tooltip>;
+  return <span data-tip={dv} onClick={onEdit} className="cursor-pointer hover:bg-muted/50 px-0 py-0 block truncate">{dv}</span>;
 });
 CellDisplay.displayName = "CellDisplay";
 
@@ -124,7 +126,7 @@ interface RowProps {
   employees: { id: string; name: string }[];
 }
 
-const Row = function Row({ record, columns, locale, selectable, rowIndex, isSelected, isActive, activeColKey, editingKey, onToggle, onDelete, onCellEdit, onCellSave, onEditCancel, onContextMenu, onRowMouseEnter, onCellMouseEnter, employees }: RowProps) {
+const Row = memo(function Row({ record, columns, locale, selectable, rowIndex, isSelected, isActive, activeColKey, editingKey, onToggle, onDelete, onCellEdit, onCellSave, onEditCancel, onContextMenu, onRowMouseEnter, onCellMouseEnter, employees }: RowProps) {
   const t = useTranslations("UnconfirmedData");
   return (
     <tr className={`hover:bg-muted/30 ${isSelected ? "bg-primary/5" : ""} ${isActive ? "bg-primary/10 dark:bg-muted/40" : ""} scroll-mt-10`} data-row-id={record.id} onMouseEnter={() => onRowMouseEnter(record.id)}>
@@ -153,16 +155,16 @@ const Row = function Row({ record, columns, locale, selectable, rowIndex, isSele
       })}
       <td className="whitespace-nowrap border-b px-2 py-2 align-middle">
         <div className="flex items-center gap-0.5">
-          <Tooltip><TooltipTrigger><Link href={`/unconfirmed-data/${record.id}`} className="inline-flex items-center justify-center h-7 w-7 rounded-md hover:bg-muted text-muted-foreground"><Eye className="h-3.5 w-3.5" /></Link></TooltipTrigger><TooltipContent>{t("viewDetails")}</TooltipContent></Tooltip>
-          <Tooltip><TooltipTrigger><Link href={`/unconfirmed-data/${record.id}/edit`} className="inline-flex items-center justify-center h-7 w-7 rounded-md hover:bg-muted text-muted-foreground"><Pencil className="h-3.5 w-3.5" /></Link></TooltipTrigger><TooltipContent>{t("edit")}</TooltipContent></Tooltip>
-          <Tooltip><TooltipTrigger><span className="inline-flex items-center justify-center h-7 w-7 rounded-md hover:bg-red-50 text-red-500 hover:text-red-600 cursor-pointer" onClick={() => onDelete(record.id)}><Trash2 className="h-3.5 w-3.5" /></span></TooltipTrigger><TooltipContent>{t("delete")}</TooltipContent></Tooltip>
+          <Link href={`/unconfirmed-data/${record.id}`} prefetch={false} data-tip={t("viewDetails")} aria-label={t("viewDetails")} className="inline-flex items-center justify-center h-7 w-7 rounded-md hover:bg-muted text-muted-foreground"><Eye className="h-3.5 w-3.5" /></Link>
+          <Link href={`/unconfirmed-data/${record.id}/edit`} prefetch={false} data-tip={t("edit")} aria-label={t("edit")} className="inline-flex items-center justify-center h-7 w-7 rounded-md hover:bg-muted text-muted-foreground"><Pencil className="h-3.5 w-3.5" /></Link>
+          <span role="button" data-tip={t("delete")} aria-label={t("delete")} className="inline-flex items-center justify-center h-7 w-7 rounded-md hover:bg-red-50 text-red-500 hover:text-red-600 cursor-pointer" onClick={() => onDelete(record.id)}><Trash2 className="h-3.5 w-3.5" /></span>
         </div>
       </td>
     </tr>
   );
-};
+});
 
-export function UploadsTable({ records: serverRecords, columns, locale, selectable, userId, employees, onPendingChange }: { records: UnconfirmedRecord[]; columns: Columns[]; locale: string; selectable?: boolean; userId: string; employees: { id: string; name: string }[]; onPendingChange?: (count: number) => void }) {
+export function UploadsTable({ records: serverRecords, columns, locale, selectable, userId, employees, onPendingChange, onRecordSaved, onRecordsDeleted, onRecordCreated }: { records: UnconfirmedRecord[]; columns: Columns[]; locale: string; selectable?: boolean; userId: string; employees: { id: string; name: string }[]; onPendingChange?: (count: number) => void; onRecordSaved?: (id: string, updates: Partial<UnconfirmedRecord>) => void; onRecordsDeleted?: (ids: string[]) => void; onRecordCreated?: (record: UnconfirmedRecord) => void }) {
   const t = useTranslations("UnconfirmedData");
   const { notifyCellEdit } = useRealtime();
   const [records, setRecords] = useState(serverRecords);
@@ -215,6 +217,14 @@ export function UploadsTable({ records: serverRecords, columns, locale, selectab
   const [deleteOneDialog, setDeleteOneDialog] = useState<{ rid: string; name: string } | null>(null);
   const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
   const srvRef = useRef(serverRecords); srvRef.current = serverRecords;
+  const onRecordSavedRef = useRef(onRecordSaved);
+  const onRecordsDeletedRef = useRef(onRecordsDeleted);
+  const onRecordCreatedRef = useRef(onRecordCreated);
+  useEffect(() => {
+    onRecordSavedRef.current = onRecordSaved;
+    onRecordsDeletedRef.current = onRecordsDeleted;
+    onRecordCreatedRef.current = onRecordCreated;
+  }, [onRecordSaved, onRecordsDeleted, onRecordCreated]);
 
   const onEditCell = useCallback((rowId: string, colKey: string) => {
     if (colKey === "whatsapp_state" || colKey === "assigned_employee" || colKey === "backup_employee") return;
@@ -236,22 +246,27 @@ export function UploadsTable({ records: serverRecords, columns, locale, selectab
     setRecords((prev) => {
       const prevMap = new Map(prev.map((r) => [r.id, r]));
       const result: UnconfirmedRecord[] = [];
-      for (const sr of serverRecords) {
+      let same = prev.length === serverRecords.length;
+      for (let i = 0; i < serverRecords.length; i++) {
+        const sr = serverRecords[i];
         const local = prevMap.get(sr.id);
-        if (local) {
-          const merged = { ...sr } as Record<string, unknown>;
+        let out: UnconfirmedRecord = sr;
+        if (local && local !== sr && pendingRef.current.size > 0) {
+          // نحافظ على القيم التي ما زالت قيد الحفظ فقط؛ غير ذلك نستخدم نفس مرجع الصف
+          // حتى لا يُعاد رسم الصفوف التي لم تتغير
+          let merged: Record<string, unknown> | null = null;
           for (const col of columns) {
-            const pendKey = `${sr.id}:${col.key}`;
-            if (pendingRef.current.has(pendKey)) {
+            if (pendingRef.current.has(`${sr.id}:${col.key}`)) {
+              merged ??= { ...sr };
               merged[col.key] = (local as Record<string, unknown>)[col.key];
             }
           }
-          result.push(merged as UnconfirmedRecord);
-        } else {
-          result.push(sr);
+          if (merged) out = merged as UnconfirmedRecord;
         }
+        if (same && prev[i] !== out) same = false;
+        result.push(out);
       }
-      return result;
+      return same ? prev : result;
     });
   }, [serverRecords, columns]);
 
@@ -292,16 +307,16 @@ export function UploadsTable({ records: serverRecords, columns, locale, selectab
     document.addEventListener("mouseup", up);
   };
 
-  const ss = new Set(selectedIds);
+  const ss = useMemo(() => new Set(selectedIds), [selectedIds]);
   const tgl = useCallback((id: string) => setSelectedIds((p) => p.includes(id) ? p.filter((i) => i !== id) : [...p, id]), []);
   const tglAll = useCallback(() => { if (records.length > 0 && selectedIds.length === records.length) setSelectedIds([]); else setSelectedIds(records.map((r) => r.id)); }, [records, selectedIds.length]);
   const selN = useCallback(() => { const n = parseInt(selTo, 10); if (!isNaN(n) && n >= 1) setSelectedIds(records.slice(0, Math.min(n, records.length)).map((r) => r.id)); }, [records, selTo]);
   const delBulk = useCallback(() => { if (selectedIds.length === 0) return; setBulkDeleteOpen(true); }, [selectedIds.length]);
-  const confirmDeleteBulk = useCallback(async () => { if (selectedIds.length === 0) return; setDeleting(true); const ids = [...selectedIds]; setSelectedIds([]); setRecords((p) => p.filter((r) => !ids.includes(r.id))); try { await deleteRecords(ids); showSuccess(`${ids.length} deleted`); } catch { setRecords(srvRef.current); showError("Bulk delete failed"); } setDeleting(false); setBulkDeleteOpen(false); }, [selectedIds]);
+  const confirmDeleteBulk = useCallback(async () => { if (selectedIds.length === 0) return; setDeleting(true); const ids = [...selectedIds]; setSelectedIds([]); setRecords((p) => p.filter((r) => !ids.includes(r.id))); try { await deleteRecords(ids); onRecordsDeletedRef.current?.(ids); showSuccess(`${ids.length} deleted`); } catch { setRecords(srvRef.current); showError("Bulk delete failed"); } setDeleting(false); setBulkDeleteOpen(false); }, [selectedIds]);
   const delOne = useCallback((id: string) => {
-    const rec = records.find(r => r.id === id);
+    const rec = recordsRef.current.find(r => r.id === id);
     setDeleteOneDialog({ rid: id, name: rec?.owner_name || id.slice(0, 8) });
-  }, [records]);
+  }, []);
 
   const confirmDeleteOne = useCallback(async () => {
     if (!deleteOneDialog) return;
@@ -309,7 +324,7 @@ export function UploadsTable({ records: serverRecords, columns, locale, selectab
     setDeleting(true);
     setRecords((p) => p.filter((r) => r.id !== id));
     setSelectedIds((p) => p.filter((i) => i !== id));
-    try { await deleteRecords([id]); showSuccess("Deleted"); } catch { setRecords(srvRef.current); showError("Delete failed"); }
+    try { await deleteRecords([id]); onRecordsDeletedRef.current?.([id]); showSuccess("Deleted"); } catch { setRecords(srvRef.current); showError("Delete failed"); }
     setDeleting(false);
     setDeleteOneDialog(null);
   }, [deleteOneDialog]);
@@ -341,8 +356,16 @@ export function UploadsTable({ records: serverRecords, columns, locale, selectab
 
     notifyCellEdit({ table: "unconfirmed_records", rowId: rid, field: key, action: "update" });
 
-    updateRecordField(rid, key, val)
-      .then(() => { setPendingCell(pendKey, false); })
+    saveUnconfirmedField(rid, key, val)
+      .then(() => {
+        // تثبيت القيمة في مصدر البيانات الأعلى حتى لا ترتد للقيمة القديمة قبل وصول حدث realtime
+        const confirmed: Record<string, unknown> = { [key]: (key === "assigned_employee" || key === "backup_employee") && val === "" ? null : val };
+        if (shouldAutoAssign) confirmed.assigned_employee = userId;
+        if (shouldAutoAssignBackup) confirmed.backup_employee = userId;
+        if (shouldUpdateContactDate) confirmed.last_contact_date = todayDate;
+        onRecordSavedRef.current?.(rid, confirmed as Partial<UnconfirmedRecord>);
+        setPendingCell(pendKey, false);
+      })
       .catch((err) => {
         console.error("updateRecordField failed:", err);
         setRecords((p) => p.map((r) => {
@@ -363,9 +386,10 @@ export function UploadsTable({ records: serverRecords, columns, locale, selectab
     function onKey(e: KeyboardEvent) {
       if (e.altKey && e.key === "d") {
         ctrlD(cellSave, (rowId, colKey) => {
-          const idx = records.findIndex((r) => r.id === rowId);
+          const list = recordsRef.current;
+          const idx = list.findIndex((r) => r.id === rowId);
           if (idx <= 0) return null;
-          const prev = records[idx - 1] as Record<string, unknown>;
+          const prev = list[idx - 1] as Record<string, unknown>;
           const val = prev[colKey];
           return (val != null && val !== "") ? String(val) : null;
         });
@@ -373,13 +397,14 @@ export function UploadsTable({ records: serverRecords, columns, locale, selectab
       if (e.altKey && e.key === "n") {
         e.preventDefault();
         quickCreateRecord().then((newRecord) => {
-          setRecords((prev) => [newRecord, ...prev]);
+          if (onRecordCreatedRef.current) onRecordCreatedRef.current(newRecord);
+          else setRecords((prev) => [newRecord, ...prev]);
         }).catch(() => {});
       }
     }
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [ctrlD, cellSave, records]);
+  }, [ctrlD, cellSave]);
   if (records.length === 0) return <div className="px-3 py-12 text-center text-muted-foreground"><FileSpreadsheet className="mx-auto mb-2 h-8 w-8 opacity-50" />{t("empty")}</div>;
   const ed = editing;
 
@@ -423,12 +448,13 @@ export function UploadsTable({ records: serverRecords, columns, locale, selectab
             {records.map((r, idx) => (
               <Row key={r.id} record={r} columns={columns} locale={locale} selectable={!!selectable} rowIndex={idx + 1} isSelected={ss.has(r.id)}
                 editingKey={ed?.rid === r.id ? ed.key : null}
-                onToggle={tgl} onDelete={delOne} onCellEdit={cellEdit} onCellSave={cellSave} onEditCancel={editCancel} onContextMenu={handleContextMenu} onRowMouseEnter={handleRowMouseEnter} onCellMouseEnter={handleCellMouseEnter} isActive={activeRowId === r.id} activeColKey={activeColKey} employees={employees}
+                onToggle={tgl} onDelete={delOne} onCellEdit={cellEdit} onCellSave={cellSave} onEditCancel={editCancel} onContextMenu={handleContextMenu} onRowMouseEnter={handleRowMouseEnter} onCellMouseEnter={handleCellMouseEnter} isActive={activeRowId === r.id} activeColKey={activeRowId === r.id ? activeColKey : null} employees={employees}
               />
             ))}
           </tbody>
         </table>
       </div>
+      <HoverTip containerRef={containerRef} />
       <TableCellContextMenu info={ctxMenu?.info ?? null} position={ctxMenu?.pos ?? null} shortcut={ctxMenu?.shortcut ?? null} onClose={() => setCtxMenu(null)} />
       <ConfirmDialog open={!!deleteOneDialog} onOpenChange={(o) => { if (!o) setDeleteOneDialog(null); }} title="Confirm Delete" description={`Delete "${deleteOneDialog?.name}"? This cannot be undone.`} confirmLabel={deleting ? "Deleting..." : "Delete"} cancelLabel="Cancel" variant="destructive" loading={deleting} onConfirm={confirmDeleteOne} />
       <ConfirmDialog open={bulkDeleteOpen} onOpenChange={setBulkDeleteOpen} title="Delete Selected Records" description={`Delete ${selectedIds.length} selected records? This cannot be undone.`} confirmLabel={deleting ? "Deleting..." : "Delete"} cancelLabel="Cancel" variant="destructive" loading={deleting} onConfirm={confirmDeleteBulk} />

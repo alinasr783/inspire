@@ -24,6 +24,11 @@ export function useCursorBroadcast(
   const lastSendRef = useRef(0);
   const channelRef = useRef<RealtimeChannel | null>(null);
   const pathname = usePathname();
+  // المسار في ref حتى لا نهدم القناة ونعيد الاشتراك مع كل تنقّل بين الصفحات
+  const pathnameRef = useRef(pathname);
+  useEffect(() => {
+    pathnameRef.current = pathname;
+  }, [pathname]);
   const onCursorsUpdateRef = useRef(onCursorsUpdate);
   useEffect(() => {
     onCursorsUpdateRef.current = onCursorsUpdate;
@@ -87,7 +92,7 @@ export function useCursorBroadcast(
         sy: window.scrollY,
         vw: window.innerWidth,
         vh: window.innerHeight,
-        page: pathname,
+        page: pathnameRef.current,
         ts: now,
       };
 
@@ -116,5 +121,5 @@ export function useCursorBroadcast(
       supabase.removeChannel(channel);
       channelRef.current = null;
     };
-  }, [user?.id, user?.firstName, user?.secondName, user?.avatarUrl, user?.color, pathname]);
+  }, [user?.id, user?.firstName, user?.secondName, user?.avatarUrl, user?.color]); // eslint-disable-line react-hooks/exhaustive-deps
 }

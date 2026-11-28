@@ -6,7 +6,15 @@ import * as XLSX from "xlsx";
 
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { UNCONFIRMED_PAGE_SIZE } from "@/lib/unconfirmed-constants";
+import { getAuthUserId } from "@/lib/auth-user";
+import {
+  applyRecordFieldUpdate,
+  countRecords,
+  effectiveUpdates,
+  fetchRecordsPage,
+  resolveFolderFileIds,
+  runAfterResponse,
+} from "@/lib/unconfirmed-records-query";
 import {
   mapExcelColumn,
   FIXED_COLUMNS,
@@ -316,58 +324,14 @@ export async function confirmUpload(data: {
 }
 
 export async function updateRecordField(recordId: string, field: string, value: string) {
-  const supabase = await createClient();
-  const { data: { user }, error: userError } = await supabase.auth.getUser();
-  if (!user || userError) throw new Error("unauthorized");
-
-  const admin = createAdminClient();
-  const allowedFields = [
-    "owner_name", "unit_area", "building_number", "unit_number",
-    "owner_phone", "owner_phone_alt", "affiliated_company",
-    "last_feedback", "last_contact_date", "whatsapp_state",
-    "assigned_employee", "backup_employee", "backup_feedback",
-  ];
-  if (!allowedFields.includes(field)) throw new Error("invalid-field");
-
-  const updateValue = (field === "assigned_employee" || field === "backup_employee") && value === "" ? null : value;
-
-  const updates: Record<string, unknown> = { [field]: updateValue, updated_by: user.id };
-
-  const shouldAutoAssign =
-    (field === "whatsapp_state" && value !== "") ||
-    (field === "last_feedback" && value.trim() !== "");
-
-  if (shouldAutoAssign) {
-    updates.assigned_employee = user.id;
-  }
-
-  const shouldAutoAssignBackup =
-    field === "backup_feedback" && value.trim() !== "";
-
-  if (shouldAutoAssignBackup) {
-    updates.backup_employee = user.id;
-  }
-
-  const shouldUpdateContactDate =
-    (field === "last_feedback" && value.trim() !== "") ||
-    (field === "backup_feedback" && value.trim() !== "");
-
-  if (shouldUpdateContactDate) {
-    updates.last_contact_date = new Date().toISOString().split("T")[0];
-  }
-
-  const { error } = await admin
-    .from("unconfirmed_records")
-    .update(updates)
-    .eq("id", recordId);
-
-  if (error) {
-    console.error("updateRecordField error:", error);
-    throw new Error(`update-failed: ${error.code} - ${error.message} - hint: ${error.hint || "none"}`);
-  }
+  const userId = await getAuthUserId();
+  if (!userId) throw new Error("unauthorized");
+  await applyRecordFieldUpdate(createAdminClient(), userId, recordId, field, value);
 }
 
 export async function quickCreateRecord(): Promise<UnconfirmedRecord> {
+  const userId = await getAuthUserId();
+  if (!userId) throw new Error("unauthorized");
   const admin = createAdminClient();
   const { data, error } = await admin.from("unconfirmed_records").insert({
     owner_name: "New Record",
@@ -394,8 +358,11 @@ export async function getRecord(recordId: string) {
 
   if (error || !record) throw new Error("record-not-found");
   const { record: hydrated, dbUpdates } = hydrateRecordFromExtraData(record as UnconfirmedRecord);
-  if (Object.keys(dbUpdates).length > 0) {
-    await admin.from("unconfirmed_records").update(dbUpdates).eq("id", recordId);
+  const eff = effectiveUpdates(record as UnconfirmedRecord, dbUpdates);
+  if (Object.keys(eff).length > 0) {
+    await runAfterResponse(async () => {
+      await admin.from("unconfirmed_records").update(eff).eq("id", recordId);
+    });
   }
   return hydrated;
 }
@@ -483,166 +450,25 @@ export interface GetRecordsOptions {
   hasFeedback?: boolean;
 }
 
-async function resolveFolderFileIds(admin: ReturnType<typeof createAdminClient>, folderId: string): Promise<string[]> {
-  // جلب كل ملفات الفولدر عبر pagination (تجنب قطع القائمة عند 1000 ملف)
-  const PAGE_FILES = 1000;
-  const collected: string[] = [];
-  for (let page = 0; page < 100; page++) {
-    const { data: files, error: filesError } = await admin
-      .from("unconfirmed_files")
-      .select("id")
-      .eq("folder_id", folderId)
-      .range(page * PAGE_FILES, page * PAGE_FILES + PAGE_FILES - 1);
-    if (filesError) throw new Error("fetch-failed");
-    if (!files || files.length === 0) break;
-    collected.push(...(files as { id: string }[]).map((f) => f.id));
-    if (files.length < PAGE_FILES) break;
-  }
-  return collected;
-}
-
-function escapeLike(term: string): string {
-  return term.replace(/[%_,()]/g, (c) => `\\${c}`).replace(/,/g, "");
-}
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-function applyRecordFilters(query: any, options: GetRecordsOptions | undefined, fileIds: string[] | undefined, includeBackupFeedback = true): any {
-  if (options?.uploadId) query = query.eq("upload_id", options.uploadId);
-  if (options?.status) query = query.eq("status", options.status);
-  if (options?.fileId) query = query.eq("file_id", options.fileId);
-  if (fileIds) query = query.in("file_id", fileIds);
-  if (options?.hasFeedback) {
-    // يشمل السجلات التي بها آخر فيدباك أو فيد باك الموظف الاحتياطي (غير فارغ)
-    if (includeBackupFeedback) {
-      query = query.or("last_feedback.ilike._%,backup_feedback.ilike._%");
-    } else {
-      query = query.neq("last_feedback", "").not("last_feedback", "is", null);
-    }
-  }
-  const q = options?.q?.trim();
-  if (q) {
-    const like = `%${escapeLike(q)}%`;
-    // بحث نصي على السيرفر حتى يعمل مع كل الـ 18000+ صف وليس فقط المحمّل منها
-    const clauses = [
-      `owner_name.ilike.${like}`,
-      `owner_phone.ilike.${like}`,
-      `owner_phone_alt.ilike.${like}`,
-      `building_number.ilike.${like}`,
-      `unit_number.ilike.${like}`,
-      `unit_area.ilike.${like}`,
-      `affiliated_company.ilike.${like}`,
-      `last_feedback.ilike.${like}`,
-      ...(includeBackupFeedback ? [`backup_feedback.ilike.${like}`] : []),
-      `phone_normalized.ilike.${like}`,
-      `phone_alt_normalized.ilike.${like}`,
-    ];
-    query = query.or(clauses.join(","));
-  }
-  return query;
-}
-
 export async function getRecords(options?: GetRecordsOptions) {
-  const supabase = await createClient();
-  const { data: { user }, error: userError } = await supabase.auth.getUser();
-  if (!user || userError) throw new Error("unauthorized");
+  const userId = await getAuthUserId();
+  if (!userId) throw new Error("unauthorized");
+  const { rows } = await fetchRecordsPage(createAdminClient(), options, false);
+  return rows;
+}
 
-  const admin = createAdminClient();
-
-  let fileIds: string[] | undefined;
-  if (options?.folderId) {
-    fileIds = await resolveFolderFileIds(admin, options.folderId);
-    if (fileIds.length === 0) return [];
-  }
-
-  const limit = options?.limit ?? UNCONFIRMED_PAGE_SIZE;
-  const offset = options?.offset ?? 0;
-
-  // جلب النطاق المطلوب [offset, offset+limit) على دفعات (PostgREST يقطع عند ~1000 صف لكل طلب)
-  // بترتيب ثابت حتى يكون الـ offset مستقراً عبر الصفحات.
-  const FETCH_CHUNK = 1000;
-  const allRecords: UnconfirmedRecord[] = [];
-  let cursor = offset;
-  const end = offset + limit;
-  let useBackupFeedback = true;
-
-  while (cursor < end) {
-    const chunkEnd = Math.min(cursor + FETCH_CHUNK - 1, end - 1);
-    let query = admin.from("unconfirmed_records").select("*");
-    query = applyRecordFilters(query, options, fileIds, useBackupFeedback);
-    let { data: records, error } = await query
-      .order("created_at", { ascending: true })
-      .order("row_number", { ascending: true })
-      .order("id", { ascending: true })
-      .range(cursor, chunkEnd);
-
-    if (error && useBackupFeedback && (options?.hasFeedback || options?.q)) {
-      useBackupFeedback = false;
-      let fallbackQuery = admin.from("unconfirmed_records").select("*");
-      fallbackQuery = applyRecordFilters(fallbackQuery, options, fileIds, false);
-      const retry = await fallbackQuery
-        .order("created_at", { ascending: true })
-        .order("row_number", { ascending: true })
-        .order("id", { ascending: true })
-        .range(cursor, chunkEnd);
-      records = retry.data;
-      error = retry.error;
-    }
-
-    if (error) throw new Error("fetch-failed");
-    const batch = (records ?? []) as UnconfirmedRecord[];
-    allRecords.push(...batch);
-    if (batch.length < chunkEnd - cursor + 1) break; // نفدت البيانات
-    cursor = chunkEnd + 1;
-  }
-
-  const pendingRepairs: Array<{ id: string; updates: Record<string, unknown> }> = [];
-  const hydratedRecords = allRecords.map((raw) => {
-    const { record, dbUpdates } = hydrateRecordFromExtraData(raw);
-    if (raw.id && Object.keys(dbUpdates).length > 0) {
-      pendingRepairs.push({ id: raw.id, updates: dbUpdates });
-    }
-    return record;
-  });
-
-  if (pendingRepairs.length > 0) {
-    await Promise.allSettled(
-      pendingRepairs.map(({ id, updates }) =>
-        admin.from("unconfirmed_records").update(updates).eq("id", id)
-      )
-    );
-  }
-
-  return hydratedRecords;
+/** صفحة سجلات + العدد الإجمالي في طلب واحد */
+export async function getRecordsPage(options?: GetRecordsOptions) {
+  const userId = await getAuthUserId();
+  if (!userId) throw new Error("unauthorized");
+  return fetchRecordsPage(createAdminClient(), options, true);
 }
 
 /** العدد الإجمالي للسجلات المطابقة للفلاتر — يُستخدم لعرض "عرض X من Y" الصحيح */
 export async function getUnconfirmedRecordsCount(options?: Omit<GetRecordsOptions, "limit" | "offset">): Promise<number> {
-  const supabase = await createClient();
-  const { data: { user }, error: userError } = await supabase.auth.getUser();
-  if (!user || userError) throw new Error("unauthorized");
-
-  const admin = createAdminClient();
-
-  let fileIds: string[] | undefined;
-  if (options?.folderId) {
-    fileIds = await resolveFolderFileIds(admin, options.folderId);
-    if (fileIds.length === 0) return 0;
-  }
-
-  let query = admin.from("unconfirmed_records").select("id", { count: "exact", head: true });
-  query = applyRecordFilters(query, options, fileIds, true);
-  let { count, error } = await query;
-
-  if (error && (options?.hasFeedback || options?.q)) {
-    let fallbackQuery = admin.from("unconfirmed_records").select("id", { count: "exact", head: true });
-    fallbackQuery = applyRecordFilters(fallbackQuery, options, fileIds, false);
-    const retry = await fallbackQuery;
-    count = retry.count;
-    error = retry.error;
-  }
-
-  if (error) throw new Error("fetch-failed");
-  return count ?? 0;
+  const userId = await getAuthUserId();
+  if (!userId) throw new Error("unauthorized");
+  return countRecords(createAdminClient(), options);
 }
 
 /**
@@ -654,9 +480,8 @@ export async function repairUnconfirmedRecordsFromExtraData(options?: {
   folderId?: string;
   uploadId?: string;
 }): Promise<{ scanned: number; repaired: number }> {
-  const supabase = await createClient();
-  const { data: { user }, error: userError } = await supabase.auth.getUser();
-  if (!user || userError) throw new Error("unauthorized");
+  const userId = await getAuthUserId();
+  if (!userId) throw new Error("unauthorized");
 
   const admin = createAdminClient();
 
@@ -667,7 +492,7 @@ export async function repairUnconfirmedRecordsFromExtraData(options?: {
   }
 
   const BATCH_SIZE = 500;
-  const UPDATE_CONCURRENCY = 25;
+  const UPDATE_CONCURRENCY = 10;
   let scanned = 0;
   let repaired = 0;
 
@@ -693,8 +518,9 @@ export async function repairUnconfirmedRecordsFromExtraData(options?: {
     const toUpdate: Array<{ id: string; updates: Record<string, unknown> }> = [];
     for (const raw of rows as UnconfirmedRecord[]) {
       const { dbUpdates } = hydrateRecordFromExtraData(raw);
-      if (raw.id && Object.keys(dbUpdates).length > 0) {
-        toUpdate.push({ id: raw.id, updates: dbUpdates });
+      const eff = effectiveUpdates(raw, dbUpdates);
+      if (raw.id && Object.keys(eff).length > 0) {
+        toUpdate.push({ id: raw.id, updates: eff });
       }
     }
 

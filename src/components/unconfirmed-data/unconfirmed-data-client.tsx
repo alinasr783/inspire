@@ -11,16 +11,26 @@ import { UploadsTable } from "@/components/unconfirmed-data/uploads-table";
 import { CampaignActions } from "@/components/unconfirmed-data/campaign-actions";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ShortcutsHelp } from "@/components/units/shortcuts-help";
-import {
-  type UnconfirmedRecord,
-  getRecords,
-  getUnconfirmedRecordsCount,
-  repairUnconfirmedRecordsFromExtraData,
-} from "@/lib/unconfirmed-data-actions";
+import type { UnconfirmedRecord } from "@/lib/unconfirmed-data-actions";
 import { extraDataColumnLabel, hydrateRecordFromExtraData, isBlankHeader } from "@/lib/excel-parse";
+import { fetchUnconfirmedRecords, scheduleBackgroundRepair } from "@/lib/unconfirmed-api-client";
 import { getFolders, type Folder } from "@/lib/unconfirmed-folder-actions";
 import { useRealtimeSync } from "@/hooks/use-realtime-sync";
 import { Link } from "@/i18n/navigation";
+
+type HydratedResult = ReturnType<typeof hydrateRecordFromExtraData>;
+const hydrationCache = new WeakMap<object, HydratedResult>();
+function hydrateFullCached(r: UnconfirmedRecord): HydratedResult {
+  let res = hydrationCache.get(r);
+  if (!res) {
+    res = hydrateRecordFromExtraData(r);
+    hydrationCache.set(r, res);
+  }
+  return res;
+}
+function hydrateCached(r: UnconfirmedRecord): UnconfirmedRecord {
+  return hydrateFullCached(r).record;
+}
 
 interface Props {
   initialRecords: UnconfirmedRecord[];
@@ -36,7 +46,17 @@ export function UnconfirmedDataClient({ initialRecords, initialTotalCount, pageS
   const tNav = useTranslations("Nav");
   const searchParams = useSearchParams();
 
-  const { data: liveRecords, setInitialData } = useRealtimeSync<UnconfirmedRecord>("unconfirmed_records");
+  // الصفوف الجديدة (رفع ملفات بآلاف الصفوف) لا تُدرج في القائمة مباشرة — نزيد العدد فقط
+  // والتحميل التدريجي يجلبها بترتيبها الصحيح (الأقدم أولاً) عند الوصول للنهاية.
+  const [totalCount, setTotalCount] = useState(initialTotalCount);
+  const filtersActiveRef = useRef(false);
+  const handleRealtimeInsert = useCallback((n: number) => {
+    if (!filtersActiveRef.current) setTotalCount((c) => c + n);
+  }, []);
+  const { data: liveRecords, setInitialData, patchItem, removeItems } = useRealtimeSync<UnconfirmedRecord>("unconfirmed_records", {
+    ignoreInserts: true,
+    onInsert: handleRealtimeInsert,
+  });
 
   const [syncCount, setSyncCount] = useState(0);
   const handlePendingChange = useCallback((c: number) => setSyncCount(c), []);
@@ -53,11 +73,15 @@ export function UnconfirmedDataClient({ initialRecords, initialTotalCount, pageS
   const [folderId, setFolderId] = useState(searchParams.get("folder") ?? "");
   const [fileId, setFileId] = useState(searchParams.get("file") ?? "");
   const [folders, setFolders] = useState<Folder[]>([]);
-  const [totalCount, setTotalCount] = useState(initialTotalCount);
   const [isLoading, setIsLoading] = useState(false);
   const [isFiltering, setIsFiltering] = useState(false);
   const [feedbackOnly, setFeedbackOnly] = useState(false);
   const requestIdRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
+  // مفتاح الفلاتر التي جاءت بها بيانات السيرفر الأولى — حتى لا نعيد جلبها فور التحميل
+  const initialFilterKeyRef = useRef<string | null>(
+    JSON.stringify([searchParams.get("q") ?? "", searchParams.get("folder") ?? "", searchParams.get("file") ?? "", false])
+  );
   const liveRecordsRef = useRef(liveRecords);
   useEffect(() => {
     liveRecordsRef.current = liveRecords;
@@ -76,12 +100,11 @@ export function UnconfirmedDataClient({ initialRecords, initialTotalCount, pageS
     getFolders().then((data) => setFolders(data)).catch(() => {});
   }, []);
 
-  // إصلاح تلقائي في الخلفية لملء الأعمدة القياسية في قاعدة البيانات من extra_data
+  // إصلاح extra_data في الخلفية — كان يُشغَّل مع كل فتح للصفحة وكل تغيير فلتر ويفحص حتى 20,000 صف
+  // كـ Server Action، فيحجز طابور الـ actions ويؤخر كل حفظ وتحميل خلفه. الآن: مرة كل 6 ساعات لكل نطاق،
+  // عبر Route Handler مستقل وبعد خمول المتصفح.
   useEffect(() => {
-    void repairUnconfirmedRecordsFromExtraData({
-      folderId: folderId || undefined,
-      fileId: fileId || undefined,
-    }).catch(() => {});
+    scheduleBackgroundRepair({ folderId: folderId || undefined, fileId: fileId || undefined });
   }, [folderId, fileId]);
 
   const currentFiles = folders.find((f) => f.id === folderId)?.files ?? [];
@@ -89,25 +112,32 @@ export function UnconfirmedDataClient({ initialRecords, initialTotalCount, pageS
   // إعادة التحميل من السيرفر عند تغيّر الفلاتر (بحث / فولدر / ملف / فيدباك)
   useEffect(() => {
     if (!hydrated) return;
+    const filterKey = JSON.stringify([search.trim(), folderId, fileId, feedbackOnly]);
+    filtersActiveRef.current = !!(search.trim() || folderId || fileId || feedbackOnly);
+    const isInitial = initialFilterKeyRef.current === filterKey;
+    initialFilterKeyRef.current = null;
+    // نفس الفلاتر التي حمّلها السيرفر بالفعل — لا داعي لطلب مكرر فور فتح الصفحة
+    if (isInitial) return;
     const requestId = ++requestIdRef.current;
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- fetch-on-filter-change: جلب أول 40 صف من السيرفر عند تغيّر الفلاتر
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- fetch-on-filter-change
     setIsFiltering(true);
-    // العودة لأعلى القائمة مع كل فلتر جديد
     if (scrollContainerRef.current) scrollContainerRef.current.scrollTop = 0;
-    const filters = {
+    fetchUnconfirmedRecords({
       q: search.trim() || undefined,
       folderId: folderId || undefined,
       fileId: fileId || undefined,
       hasFeedback: feedbackOnly || undefined,
-    };
-    Promise.all([
-      getRecords({ ...filters, limit: pageSize, offset: 0 }),
-      getUnconfirmedRecordsCount(filters),
-    ])
-      .then(([rows, count]) => {
+      limit: pageSize,
+      offset: 0,
+      withCount: true,
+    }, controller.signal)
+      .then(({ rows, total }) => {
         if (requestIdRef.current !== requestId) return;
         setInitialData(rows);
-        setTotalCount(count);
+        setTotalCount(total ?? rows.length);
       })
       .catch(() => {})
       .finally(() => {
@@ -116,13 +146,16 @@ export function UnconfirmedDataClient({ initialRecords, initialTotalCount, pageS
   }, [search, folderId, fileId, feedbackOnly, hydrated, pageSize, setInitialData]);
 
   // تحميل الدفعة التالية من السيرفر وإلحاقها بالقائمة
+  const loadingRef = useRef(false);
   const handleLoadMore = useCallback(async () => {
-    if (isLoading || isFiltering) return;
+    if (loadingRef.current || isFiltering) return;
     const offset = liveRecordsRef.current.length;
     if (offset >= totalCount) return;
+    loadingRef.current = true;
     setIsLoading(true);
+    const requestId = requestIdRef.current;
     try {
-      const rows = await getRecords({
+      const { rows } = await fetchUnconfirmedRecords({
         q: search.trim() || undefined,
         folderId: folderId || undefined,
         fileId: fileId || undefined,
@@ -130,6 +163,8 @@ export function UnconfirmedDataClient({ initialRecords, initialTotalCount, pageS
         limit: pageSize,
         offset,
       });
+      // تغيّرت الفلاتر أثناء التحميل — تجاهل النتيجة القديمة
+      if (requestIdRef.current !== requestId) return;
       if (rows.length === 0) {
         setTotalCount(offset);
         return;
@@ -140,9 +175,10 @@ export function UnconfirmedDataClient({ initialRecords, initialTotalCount, pageS
     } catch {
       // يُترك الخطأ صامتاً — يبقى الزر متاحاً لإعادة المحاولة
     } finally {
+      loadingRef.current = false;
       setIsLoading(false);
     }
-  }, [isLoading, isFiltering, totalCount, search, folderId, fileId, feedbackOnly, pageSize, setInitialData]);
+  }, [isFiltering, totalCount, search, folderId, fileId, feedbackOnly, pageSize, setInitialData]);
 
   // مرآة لأحدث نسخة من handleLoadMore حتى لا يستدعي الـ observer نسخة قديمة (stale closure)
   const loadMoreLatestRef = useRef(handleLoadMore);
@@ -151,43 +187,24 @@ export function UnconfirmedDataClient({ initialRecords, initialTotalCount, pageS
   }, [handleLoadMore]);
 
   const rawDataSource = hydrated ? liveRecords : initialRecords;
-  const dataSource = useMemo(
-    () => rawDataSource.map((r) => hydrateRecordFromExtraData(r).record),
-    [rawDataSource]
-  );
+  // hydration مرة واحدة لكل كائن صف (WeakMap) — كان يعاد لكل الصفوف مع أي حدث realtime أو تعديل
+  const dataSource = useMemo(() => rawDataSource.map(hydrateCached), [rawDataSource]);
 
-  // فلترة أمان خفيفة على العميل (لإخفاء أي إدراج realtime لا يطابق الفلاتر الحالية)
-  const filteredRecords = useMemo(() => {
-    let result = dataSource;
-    if (folderId) {
-      const matchedFolder = folders.find((f) => f.id === folderId);
-      if (matchedFolder) {
-        const fileIdsInFolder = matchedFolder.files.map((f) => f.id);
-        result = result.filter((r) => r.file_id && fileIdsInFolder.includes(r.file_id));
-      }
-    }
-    if (fileId) {
-      result = result.filter((r) => r.file_id === fileId);
-    }
-    if (search.trim()) {
-      const term = search.trim().toLowerCase();
-      result = result.filter((r) => {
-        return [
-          r.owner_name, r.unit_area, r.building_number, r.unit_number,
-          r.owner_phone, r.owner_phone_alt, r.affiliated_company,
-          r.last_feedback, r.backup_feedback, r.last_contact_date,
-          JSON.stringify(r.extra_data || {}),
-        ].some((v) => (v ?? "").toLowerCase().includes(term));
-      });
-    }
-    if (feedbackOnly) {
-      result = result.filter((r) => !!(
-        (r.last_feedback && r.last_feedback.trim()) ||
-        (r.backup_feedback && r.backup_feedback.trim())
-      ));
-    }
-    return result;
-  }, [dataSource, folderId, fileId, search, folders, feedbackOnly]);
+  // الفلترة كلها تتم على السيرفر؛ الإدراجات الحية لا تُضاف للقائمة، فلا حاجة لفلترة ثانية
+  // على العميل (كانت تعمل JSON.stringify لكل صف مع كل حرف بحث وكل حدث).
+  const filteredRecords = dataSource;
+
+  const handleRecordSaved = useCallback((id: string, updates: Partial<UnconfirmedRecord>) => {
+    patchItem(id, updates);
+  }, [patchItem]);
+  const handleRecordCreated = useCallback((rec: UnconfirmedRecord) => {
+    // العدد الإجمالي يزيد تلقائياً عبر حدث INSERT في realtime
+    setInitialData([rec, ...liveRecordsRef.current]);
+  }, [setInitialData]);
+  const handleRecordsDeleted = useCallback((ids: string[]) => {
+    removeItems(ids);
+    setTotalCount((c) => Math.max(0, c - ids.length));
+  }, [removeItems]);
 
   const hasMore = dataSource.length < totalCount;
   const remaining = Math.max(totalCount - dataSource.length, 0);
@@ -207,29 +224,33 @@ export function UnconfirmedDataClient({ initialRecords, initialTotalCount, pageS
     );
     observer.observe(sentinel);
     return () => observer.disconnect();
-  }, [hasMore, isFiltering, filteredRecords.length]);
+  }, [hasMore, isFiltering]);
 
-  const extraColumns = useMemo(() => {
+  // مفتاح نصي ثابت لأعمدة extra — حتى لا تتغير مصفوفة الأعمدة (وتعيد رسم كل الصفوف) إلا عند ظهور عمود جديد فعلاً
+  const extraKeysSig = useMemo(() => {
     const keys: string[] = [];
     const seen = new Set<string>();
     for (const r of rawDataSource) {
-      const { record: hyd, mappedExtraKeys } = hydrateRecordFromExtraData(r);
+      const { record: hyd, mappedExtraKeys } = hydrateFullCached(r);
       const extraObj = (hyd.extra_data || {}) as Record<string, unknown>;
       for (const [k, v] of Object.entries(extraObj)) {
-        if (mappedExtraKeys.has(k)) continue;
+        if (seen.has(k) || mappedExtraKeys.has(k)) continue;
         if (v == null || String(v).trim() === "") continue;
-        if (!seen.has(k)) {
-          seen.add(k);
-          keys.push(k);
-        }
+        seen.add(k);
+        keys.push(k);
       }
     }
+    return JSON.stringify(keys);
+  }, [rawDataSource]);
+
+  const extraColumns = useMemo(() => {
+    const keys = JSON.parse(extraKeysSig) as string[];
     let blanksSeen = 0;
     return keys.map((k) => {
       const idx = isBlankHeader(k) ? blanksSeen++ : undefined;
       return { key: k, label: extraDataColumnLabel(k, idx), type: "text", extra: true as const };
     });
-  }, [rawDataSource]);
+  }, [extraKeysSig]);
 
   const columns = useMemo(() => [
     { key: "owner_name", label: t("ownerName"), type: "text" },
@@ -361,13 +382,14 @@ export function UnconfirmedDataClient({ initialRecords, initialTotalCount, pageS
             </div>
           </div>
 
-          {isFiltering ? (
-            <div className="flex justify-center py-16">
-              <span className="h-8 w-8 animate-spin rounded-full border-2 border-primary border-t-transparent" />
-            </div>
-          ) : (
-            <UploadsTable records={filteredRecords} columns={columns} locale={locale} selectable={true} userId={userId} employees={employees} onPendingChange={handlePendingChange} />
-          )}
+          <div className="relative">
+            {isFiltering && (
+              <div className="absolute inset-0 z-20 flex justify-center bg-background/60 pt-16">
+                <span className="h-8 w-8 animate-spin rounded-full border-2 border-primary border-t-transparent" />
+              </div>
+            )}
+            <UploadsTable records={filteredRecords} columns={columns} locale={locale} selectable={true} userId={userId} employees={employees} onPendingChange={handlePendingChange} onRecordSaved={handleRecordSaved} onRecordsDeleted={handleRecordsDeleted} onRecordCreated={handleRecordCreated} />
+          </div>
           <div className="flex flex-col items-center gap-2 pt-4">
             <p className="text-xs text-muted-foreground tabular-nums">
               {t("showingOf", { shown: filteredRecords.length, total: totalCount })}
