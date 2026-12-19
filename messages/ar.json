@@ -250,6 +250,8 @@
     "listedSince": "مُدرج منذ",
     "assignedEmployee": "الموظف المسؤول",
     "backupEmployee": "موظف احتياطي",
+    "backupNone": "بدون موظف احتياطي",
+    "backupAny": "أي موظف احتياطي",
     "propertyInformation": "بيانات العقار",
     "customFields": "الحقول الإضافية",
     "assignment": "المسؤولية",

@@ -8,6 +8,7 @@ import { UnitTable } from "@/components/units/unit-table";
 import { useRealtimeSync } from "@/hooks/use-realtime-sync";
 import type { ColumnConfig } from "@/lib/unit-config";
 import type { UnitRow } from "@/lib/unit-actions";
+import { applyFilters, BUILTIN_DROPDOWN_KEYS } from "@/lib/unit-filter-logic";
 
 interface PropertiesClientProps {
   initialUnits: UnitRow[];
@@ -29,14 +30,6 @@ interface PropertiesClientProps {
   };
 }
 
-const BUILTIN_DROPDOWN_KEYS = [
-  "finishing_status",
-  "rent_sale",
-  "unit_type",
-  "compound_name",
-  "area",
-];
-
 function buildInitialFilters(customColumns: ColumnConfig[]): Record<string, string> {
   const f: Record<string, string> = {
     q: "",
@@ -50,6 +43,7 @@ function buildInitialFilters(customColumns: ColumnConfig[]): Record<string, stri
     remaining_from: "",
     remaining_to: "",
     assigned_employee: "all",
+    backup_employee: "all",
     last_contact_from: "",
     last_contact_to: "",
   };
@@ -59,104 +53,6 @@ function buildInitialFilters(customColumns: ColumnConfig[]): Record<string, stri
   return f;
 }
 
-function toDateOnly(dateStr: string): string {
-  if (!dateStr) return "";
-  const d = new Date(dateStr);
-  if (isNaN(d.getTime())) return "";
-  return d.toISOString().slice(0, 10);
-}
-
-function applyFilters(
-  units: UnitRow[],
-  filters: Record<string, string>,
-  search: string,
-  customColumns: ColumnConfig[],
-  duplicatePhones: Set<string>,
-  skipKey?: string,
-): UnitRow[] {
-  let result = units;
-
-  if (search) {
-    result = result.filter((u) =>
-      [u.customer_name, u.phone, u.compound_name, u.additional_notes, u.feedback].some(
-        (v) => (v ?? "").toLowerCase().includes(search)
-      )
-    );
-  }
-
-  for (const key of BUILTIN_DROPDOWN_KEYS) {
-    if (key === skipKey) continue;
-    const val = filters[key];
-    if (val && val !== "all") {
-      result = result.filter((u) => u[key as keyof UnitRow] === val);
-    }
-  }
-
-  if (filters.cash_from && "cash_from" !== skipKey) {
-    const min = Number(filters.cash_from);
-    if (!isNaN(min)) result = result.filter((u) => (u.cash_required ?? 0) >= min);
-  }
-  if (filters.cash_to && "cash_to" !== skipKey) {
-    const max = Number(filters.cash_to);
-    if (!isNaN(max)) result = result.filter((u) => (u.cash_required ?? 0) <= max);
-  }
-  if (filters.remaining_from && "remaining_from" !== skipKey) {
-    const min = Number(filters.remaining_from);
-    if (!isNaN(min)) result = result.filter((u) => (u.remaining ?? 0) >= min);
-  }
-  if (filters.remaining_to && "remaining_to" !== skipKey) {
-    const max = Number(filters.remaining_to);
-    if (!isNaN(max)) result = result.filter((u) => (u.remaining ?? 0) <= max);
-  }
-
-  if (filters.assigned_employee && filters.assigned_employee !== "all" && "assigned_employee" !== skipKey) {
-    result = result.filter((u) => (u as any).assigned_employee === filters.assigned_employee || (u as any).backup_employee === filters.assigned_employee);
-  }
-
-  if (filters.last_contact_from && "last_contact_from" !== skipKey) {
-    const from = toDateOnly(filters.last_contact_from);
-    if (from) {
-      result = result.filter((u) => {
-        if (!u.last_contact_date) return false;
-        return toDateOnly(u.last_contact_date) >= from;
-      });
-    }
-  }
-  if (filters.last_contact_to && "last_contact_to" !== skipKey) {
-    const to = toDateOnly(filters.last_contact_to);
-    if (to) {
-      result = result.filter((u) => {
-        if (!u.last_contact_date) return false;
-        return toDateOnly(u.last_contact_date) <= to;
-      });
-    }
-  }
-
-  for (const col of customColumns) {
-    if (col.key === skipKey) continue;
-    const val = filters[col.key];
-    if (val && val !== "all") {
-      const term = val.toLowerCase();
-      result = result.filter((u) => {
-        const cv = (u.custom_fields as Record<string, unknown>)?.[col.key];
-        if (cv == null || cv === "") return false;
-        if (typeof cv === "boolean") {
-          return (cv ? "نعم" : "لا").toLowerCase().includes(term) || String(cv).toLowerCase().includes(term);
-        }
-        const text = Array.isArray(cv)
-          ? cv.map((v) => String(v)).join(" ")
-          : String(cv);
-        return text.toLowerCase().includes(term);
-      });
-    }
-  }
-
-  if (filters.duplicate_phone === "1" && "duplicate_phone" !== skipKey) {
-    result = result.filter((u) => u.phone && duplicatePhones.has(u.phone));
-  }
-
-  return result;
-}
 
 export function PropertiesClient({
   initialUnits,
@@ -245,7 +141,7 @@ export function PropertiesClient({
 
   const hasActiveFilters = useMemo(() => {
     if (filters.q) return true;
-    for (const key of [...BUILTIN_DROPDOWN_KEYS, "assigned_employee", ...customColumns.map((c) => c.key)]) {
+    for (const key of [...BUILTIN_DROPDOWN_KEYS, "assigned_employee", "backup_employee", ...customColumns.map((c) => c.key)]) {
       if (filters[key] && filters[key] !== "all") return true;
     }
     if (filters.duplicate_phone === "1") return true;
@@ -258,13 +154,14 @@ export function PropertiesClient({
     if (!hasActiveFilters) return undefined;
 
     const options: Record<string, string[]> = {};
-    const allDropdownKeys = [...BUILTIN_DROPDOWN_KEYS, "assigned_employee", ...customColumns.filter((c) => c.type === "select" || c.type === "multi_select").map((c) => c.key)];
+    const allDropdownKeys = [...BUILTIN_DROPDOWN_KEYS, "assigned_employee", "backup_employee", ...customColumns.filter((c) => c.type === "select" || c.type === "multi_select").map((c) => c.key)];
 
     for (const key of allDropdownKeys) {
       const subset = applyFilters(unitsData, filters, deferredSearch, customColumns, duplicatePhones, key);
       const vals = subset
         .flatMap((u) => {
-          if (key === "assigned_employee") return [(u as any).assigned_employee, (u as any).backup_employee];
+          if (key === "assigned_employee") return [u.assigned_employee];
+          if (key === "backup_employee") return [u.backup_employee];
           if (BUILTIN_DROPDOWN_KEYS.includes(key)) return [u[key as keyof UnitRow]];
           const cv = (u.custom_fields as Record<string, unknown>)?.[key];
           if (Array.isArray(cv)) return cv.map((v) => String(v));

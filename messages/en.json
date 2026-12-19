@@ -250,6 +250,8 @@
     "listedSince": "Listed since",
     "assignedEmployee": "Assigned Employee",
     "backupEmployee": "Backup Employee",
+    "backupNone": "No backup employee",
+    "backupAny": "Any backup employee",
     "propertyInformation": "Property Information",
     "customFields": "Custom Fields",
     "assignment": "Assignment",

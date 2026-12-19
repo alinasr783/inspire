@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { ResponsiveDialog } from "@/components/ui/responsive-dialog";
 import { Search, X, Calendar, AlertTriangle, Filter } from "lucide-react";
 import type { ColumnConfig } from "@/lib/unit-config";
+import { BACKUP_ANY, BACKUP_NONE } from "@/lib/unit-filter-logic";
 
 interface UnitFiltersProps {
   filters: Record<string, string>;
@@ -73,6 +74,24 @@ export function UnitFilters({
     </select>
   );
 
+  const renderBackupSelect = (className: string, allLabel: string) => (
+    <select
+      value={val("backup_employee")}
+      onChange={(e) => setFilter("backup_employee", e.target.value)}
+      className={className}
+    >
+      <option value="all">{allLabel}</option>
+      <option value={BACKUP_NONE}>{t("backupNone")}</option>
+      <option value={BACKUP_ANY}>{t("backupAny")}</option>
+      {(availableOptions?.["backup_employee"]
+        ? employeeOptions!.filter((e) => availableOptions["backup_employee"]!.includes(e.id))
+        : employeeOptions!
+      ).map((e) => (
+        <option key={e.id} value={e.id}>{e.name}</option>
+      ))}
+    </select>
+  );
+
   const moreSections = (
     <div className="space-y-4">
       {renderSelect("finishing_status", t("finishingStatus"), uniqueFinishing)}
@@ -94,6 +113,12 @@ export function UnitFilters({
               <option key={e.id} value={e.id}>{e.name}</option>
             ))}
           </select>
+        </div>
+      )}
+      {employeeOptions && employeeOptions.length > 0 && (
+        <div>
+          <label className="mb-1.5 block text-xs font-medium text-muted-foreground">{t("backupEmployee")}</label>
+          {renderBackupSelect(`${selectClass} w-full`, t("filterAll"))}
         </div>
       )}
 
@@ -242,6 +267,7 @@ export function UnitFilters({
             ))}
           </select>
         )}
+        {employeeOptions && employeeOptions.length > 0 && renderBackupSelect(selectClass, t("backupEmployee"))}
 
         {rangeLimits?.cash_required && (
           <div className="flex items-center gap-1">
