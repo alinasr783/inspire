@@ -97,17 +97,17 @@ const unitSchema = z.object({
   custom_fields: z.record(z.string(), z.any()).optional().default({}),
 });
 
-export async function createUnit(formData: FormData) {
+const UNIT_NUMBER_KEY = "unit_number";
+const UNIT_IMAGES_SECTION = "صور العقار";
+
+export type CreateUnitResult = { error: "unauthorized" | "building-number-required" | "unit-number-required" | "images-required" | "validation" | "create-failed" | "upload-failed" };
+
+export async function createUnit(formData: FormData): Promise<CreateUnitResult | void> {
   const locale = await getLocale();
   const supabase = await createClient();
 
-  console.log("[createUnit] Step 1: Checking auth...");
   const { data: { user }, error: userError } = await supabase.auth.getUser();
-  if (!user || userError) {
-    console.error("[createUnit] Auth failed:", userError);
-    throw new Error("unauthorized");
-  }
-  console.log("[createUnit] User authenticated:", user.id);
+  if (!user || userError) return { error: "unauthorized" };
 
   const raw: Record<string, FormDataEntryValue | null> = {};
   for (const key of Object.keys(unitSchema.shape)) {
@@ -115,7 +115,6 @@ export async function createUnit(formData: FormData) {
     const val = formData.get(key);
     if (val !== null && val !== "") raw[key] = val;
   }
-  console.log("[createUnit] Step 2: Raw data:", JSON.stringify(raw));
 
   let customFields: Record<string, unknown> = {};
   const customFieldsRaw = formData.get("custom_fields");
@@ -127,40 +126,109 @@ export async function createUnit(formData: FormData) {
     }
   }
 
+  // Mandatory on create: building number, unit number and at least one image.
+  const buildingNumber = String(raw.building_number ?? "").trim();
+  if (!buildingNumber) return { error: "building-number-required" };
+
+  const unitNumber = String(formData.get(UNIT_NUMBER_KEY) ?? customFields[UNIT_NUMBER_KEY] ?? "").trim();
+  if (!unitNumber) return { error: "unit-number-required" };
+  customFields[UNIT_NUMBER_KEY] = unitNumber;
+
+  const images = formData
+    .getAll("images")
+    .filter((v): v is File => v instanceof File && v.size > 0 && (v.type.startsWith("image/") || /\.(png|jpe?g|webp|gif|heic|heif)$/i.test(v.name)));
+  if (images.length === 0) return { error: "images-required" };
+
   const parsed = unitSchema.safeParse({ ...raw, custom_fields: customFields });
   if (!parsed.success) {
     console.error("[createUnit] Validation failed:", JSON.stringify(parsed.error.flatten()));
-    throw new Error("validation");
+    return { error: "validation" };
   }
-  console.log("[createUnit] Step 3: Parsed data valid:", JSON.stringify(parsed.data));
 
   const admin = createAdminClient();
+
+  // Make sure the unit-number column exists so it shows in the properties table.
+  await admin
+    .from("unit_column_config")
+    .upsert(
+      { key: UNIT_NUMBER_KEY, label_ar: "رقم الوحدة", label_en: "Unit No.", type: "text", sort_order: 4, enabled: true, is_builtin: false },
+      { onConflict: "key", ignoreDuplicates: true }
+    );
 
   const cfCheck = await validateCustomFields(admin, parsed.data.custom_fields ?? {});
   if (cfCheck.error) {
     console.error("[createUnit] Invalid custom option:", cfCheck.error);
-    throw new Error("validation");
+    return { error: "validation" };
   }
   parsed.data.custom_fields = cfCheck.valid;
 
-  console.log("[createUnit] Step 4: Inserting into DB...");
-  const { data: inserted, error } = await admin.from("units").insert({
-    ...parsed.data,
-    created_by: user.id,
-  }).select();
+  const { data: inserted, error } = await admin
+    .from("units")
+    .insert({ ...parsed.data, created_by: user.id })
+    .select("id")
+    .single();
 
-  if (error) {
+  if (error || !inserted) {
     console.error("[createUnit] DB insert failed:", JSON.stringify(error));
-    throw new Error("create-failed");
+    return { error: "create-failed" };
   }
-  console.log("[createUnit] Step 5: Unit created:", inserted);
 
-  console.log("[createUnit] Step 6: Revalidating paths...");
+  const uploaded = await uploadInitialUnitImages(admin, inserted.id, user.id, images);
+  if (uploaded === 0) {
+    // A unit without images is not allowed: roll back.
+    await admin.from("units").delete().eq("id", inserted.id);
+    return { error: "upload-failed" };
+  }
+
   revalidatePath("/properties", "page");
   revalidatePath("/", "layout");
-
-  console.log("[createUnit] Step 7: Redirecting to /properties...");
   redirect(`/${locale}/properties`);
+}
+
+async function uploadInitialUnitImages(
+  admin: ReturnType<typeof createAdminClient>,
+  unitId: string,
+  userId: string,
+  files: File[]
+): Promise<number> {
+  const { data: section, error: sectionError } = await admin
+    .from("unit_gallery_sections")
+    .insert({ unit_id: unitId, name: UNIT_IMAGES_SECTION, created_by: userId, sort_order: 0 })
+    .select("id")
+    .single();
+  if (sectionError || !section) {
+    console.error("[createUnit] Gallery section failed:", JSON.stringify(sectionError));
+    return 0;
+  }
+
+  const results = await Promise.all(
+    files.map(async (file, i) => {
+      const ext = file.name.split(".").pop() || "jpg";
+      const path = `${unitId}/${section.id}/${Date.now()}_${i}_${Math.random().toString(36).slice(2, 8)}.${ext}`;
+      const { error: upErr } = await admin.storage
+        .from("unit_gallery")
+        .upload(path, file, { contentType: file.type || undefined, upsert: false });
+      if (upErr) {
+        console.error("[createUnit] Image upload failed:", JSON.stringify(upErr));
+        return false;
+      }
+      const { error: rowErr } = await admin.from("unit_gallery_images").insert({
+        section_id: section.id,
+        storage_path: path,
+        original_name: file.name,
+        file_size: file.size,
+        content_type: file.type,
+        uploaded_by: userId,
+        sort_order: i,
+      });
+      if (rowErr) {
+        await admin.storage.from("unit_gallery").remove([path]);
+        return false;
+      }
+      return true;
+    })
+  );
+  return results.filter(Boolean).length;
 }
 
 export async function updateUnit(id: string, formData: FormData) {
@@ -445,19 +513,6 @@ export async function updateShareText(unitId: string, text: string) {
   revalidatePath("/", "layout");
 
   return { success: true };
-}
-
-export async function quickCreateUnit(userId: string) {
-  const admin = createAdminClient();
-  const { data, error } = await admin.from("units").insert({
-    customer_name: "New Property",
-    phone: "",
-    compound_name: "",
-    created_by: userId,
-    custom_fields: {},
-  }).select("*").single();
-  if (error) throw new Error(`create-failed: ${error.message}`);
-  return data as UnitRow;
 }
 
 /* ── Excel Group Import ── */

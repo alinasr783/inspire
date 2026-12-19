@@ -5,6 +5,8 @@ import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import { useTranslations } from "next-intl";
+import { toast } from "sonner";
+import { ImageIcon, X } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
@@ -35,6 +37,9 @@ const baseSchema = z.object({
   backup_employee: z.string().trim().optional().default(""),
 });
 
+// On create, building number is mandatory.
+const createSchema = baseSchema.extend({ building_number: z.string().trim().min(1) });
+
 type FormValues = z.output<typeof baseSchema>;
 
 interface UnitFormProps {
@@ -46,13 +51,53 @@ interface UnitFormProps {
   isBackupOnly?: boolean;
 }
 
+const UNIT_NUMBER_KEY = "unit_number";
+
+const CREATE_ERRORS: Record<string, string> = {
+  "building-number-required": "رقم العمارة مطلوب",
+  "unit-number-required": "رقم الوحدة مطلوب",
+  "images-required": "يجب رفع صورة واحدة على الأقل للعقار",
+  "upload-failed": "تعذّر رفع صور العقار، حاول مرة أخرى",
+};
+
 const selectClass = "flex h-8 w-full rounded-lg border border-input bg-transparent px-2.5 py-1 text-sm text-foreground [&>option]:text-foreground [&>option]:bg-background";
 
 export function UnitForm({ mode, defaultValues, unitId, allColumns, customFieldValues, isBackupOnly = false }: UnitFormProps) {
   const t = useTranslations("Properties");
   const formRef = useRef<HTMLFormElement>(null);
   const enabledColumns = allColumns.filter((c) => c.enabled);
-  const customColumns = enabledColumns.filter((c) => !c.is_builtin);
+  // Unit number is rendered as a dedicated required field, not as a generic custom column.
+  const customColumns = enabledColumns.filter((c) => !c.is_builtin && c.key !== UNIT_NUMBER_KEY);
+  const visibleColumns = [
+    ...enabledColumns.filter((c) => c.key !== UNIT_NUMBER_KEY),
+    // Building number is mandatory, so it is always shown even if hidden in column settings.
+    ...(enabledColumns.some((c) => c.key === "building_number")
+      ? []
+      : allColumns.filter((c) => c.key === "building_number")),
+  ];
+
+  const isCreate = mode === "create";
+  const [unitNumber, setUnitNumber] = useState(String(customFieldValues?.[UNIT_NUMBER_KEY] ?? ""));
+  const [images, setImages] = useState<Array<{ file: File; url: string }>>([]);
+  const [extraErrors, setExtraErrors] = useState<{ unitNumber?: boolean; images?: boolean }>({});
+  const imageInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => () => images.forEach((i) => URL.revokeObjectURL(i.url)), []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const addImages = (files: FileList | null) => {
+    if (!files) return;
+    const picked = Array.from(files).filter((f) => f.type.startsWith("image/") || /\.(png|jpe?g|webp|gif|heic|heif)$/i.test(f.name));
+    if (picked.length === 0) return;
+    setImages((prev) => [...prev, ...picked.map((file) => ({ file, url: URL.createObjectURL(file) }))]);
+    setExtraErrors((e) => ({ ...e, images: false }));
+  };
+
+  const removeImage = (index: number) => {
+    setImages((prev) => {
+      URL.revokeObjectURL(prev[index].url);
+      return prev.filter((_, i) => i !== index);
+    });
+  };
 
   const [dropdownOptions, setDropdownOptions] = useState<Record<string, string[]>>({});
   const [employees, setEmployees] = useState<{ id: string; name: string }[]>([]);
@@ -76,7 +121,7 @@ export function UnitForm({ mode, defaultValues, unitId, allColumns, customFieldV
     watch,
     formState: { errors, isSubmitting },
   } = useForm<FormValues>({
-    resolver: zodResolver(baseSchema) as any,
+    resolver: zodResolver(isCreate ? createSchema : baseSchema) as any,
     defaultValues: {
       customer_name: "",
       phone: "",
@@ -92,8 +137,15 @@ export function UnitForm({ mode, defaultValues, unitId, allColumns, customFieldV
     },
   });
 
+  const checkExtras = () => {
+    if (!isCreate) return true;
+    const errs = { unitNumber: !unitNumber.trim(), images: images.length === 0 };
+    setExtraErrors(errs);
+    return !errs.unitNumber && !errs.images;
+  };
+
   const onSubmit = async (values: FormValues) => {
-    console.log("[UnitForm] onSubmit called with values:", values);
+    if (!checkExtras()) return;
 
     const fd = new FormData();
     Object.entries(values).forEach(([k, v]) => {
@@ -132,17 +184,18 @@ export function UnitForm({ mode, defaultValues, unitId, allColumns, customFieldV
         customFields[col.key] = col.type === "number" ? Number(val) : val;
       }
     }
+    customFields[UNIT_NUMBER_KEY] = unitNumber.trim();
     fd.append("custom_fields", JSON.stringify(customFields));
+    fd.append(UNIT_NUMBER_KEY, unitNumber.trim());
 
-    console.log("[UnitForm] FormData entries:", Array.from(fd.entries()));
-
-    try {
-      console.log("[UnitForm] Calling createUnit...");
-      await createUnit(fd);
-      console.log("[UnitForm] createUnit succeeded (redirect should happen)");
-    } catch (err) {
-      console.error("[UnitForm] createUnit error:", err);
+    if (!isCreate && unitId) {
+      await updateUnit(unitId, fd);
+      return;
     }
+
+    images.forEach((img) => fd.append("images", img.file));
+    const result = await createUnit(fd);
+    if (result?.error) toast.error(CREATE_ERRORS[result.error] ?? t("errors.createFailed"));
   };
 
   const renderField = (col: ColumnConfig) => {
@@ -183,9 +236,25 @@ export function UnitForm({ mode, defaultValues, unitId, allColumns, customFieldV
           );
         case "building_number":
           return (
-            <div key={key} className="space-y-2">
-              <Label htmlFor={key}>{col.label_ar}</Label>
-              <Input id={key} {...register(key)} />
+            <div key={key} className="contents">
+              <div className="space-y-2">
+                <Label htmlFor={key}>{col.label_ar}{isCreate && " *"}</Label>
+                <Input id={key} {...register(key)} aria-invalid={!!errors.building_number} />
+                {errors.building_number && <p className="text-sm text-destructive">رقم العمارة مطلوب</p>}
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor={UNIT_NUMBER_KEY}>رقم الوحدة{isCreate && " *"}</Label>
+                <Input
+                  id={UNIT_NUMBER_KEY}
+                  value={unitNumber}
+                  aria-invalid={!!extraErrors.unitNumber}
+                  onChange={(e) => {
+                    setUnitNumber(e.target.value);
+                    if (e.target.value.trim()) setExtraErrors((x) => ({ ...x, unitNumber: false }));
+                  }}
+                />
+                {extraErrors.unitNumber && <p className="text-sm text-destructive">رقم الوحدة مطلوب</p>}
+              </div>
             </div>
           );
         case "finishing_status":
@@ -358,10 +427,47 @@ export function UnitForm({ mode, defaultValues, unitId, allColumns, customFieldV
   };
 
   return (
-    <form ref={formRef} onSubmit={handleSubmit(onSubmit)} className="space-y-6">
+    <form ref={formRef} onSubmit={handleSubmit(onSubmit, () => { checkExtras(); })} className="space-y-6">
       <div className="grid gap-4 sm:grid-cols-2">
-        {enabledColumns.map(renderField)}
+        {visibleColumns.map(renderField)}
       </div>
+
+      {isCreate && <div className="space-y-2">
+        <Label>صور العقار * <span className="text-xs font-normal text-muted-foreground">(صورة واحدة على الأقل)</span></Label>
+        <input
+          ref={imageInputRef}
+          type="file"
+          accept="image/*"
+          multiple
+          className="hidden"
+          onChange={(e) => { addImages(e.target.files); e.target.value = ""; }}
+        />
+        <div className="flex flex-wrap gap-2">
+          {images.map((img, i) => (
+            <div key={img.url} className="relative size-20 overflow-hidden rounded-lg border">
+              <img src={img.url} alt={img.file.name} className="size-full object-cover" />
+              <button
+                type="button"
+                onClick={() => removeImage(i)}
+                className="absolute right-0.5 top-0.5 flex size-5 items-center justify-center rounded-full bg-black/60 text-white hover:bg-red-500"
+              >
+                <X className="size-3" />
+              </button>
+            </div>
+          ))}
+          <button
+            type="button"
+            onClick={() => imageInputRef.current?.click()}
+            onDragOver={(e) => e.preventDefault()}
+            onDrop={(e) => { e.preventDefault(); addImages(e.dataTransfer.files); }}
+            className={`flex size-20 flex-col items-center justify-center gap-1 rounded-lg border-2 border-dashed text-xs text-muted-foreground transition-colors hover:border-muted-foreground/50 ${extraErrors.images ? "border-destructive" : "border-muted-foreground/25"}`}
+          >
+            <ImageIcon className="size-5" />
+            إضافة صور
+          </button>
+        </div>
+        {extraErrors.images && <p className="text-sm text-destructive">يجب رفع صورة واحدة على الأقل للعقار</p>}
+      </div>}
 
       <div className="flex items-center gap-3">
         <Button type="submit" disabled={isSubmitting}>

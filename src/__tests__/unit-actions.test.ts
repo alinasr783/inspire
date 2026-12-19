@@ -12,6 +12,8 @@ vi.mock("next/navigation", () => ({
   },
 }));
 
+vi.mock("next/cache", () => ({ revalidatePath: () => {} }));
+
 vi.mock("next-intl/server", () => ({
   getLocale: () => mockGetLocale(),
 }));
@@ -57,9 +59,18 @@ function createMockClient() {
     },
     insert: (row: Row) => {
       const table = mockTables[currentTable] ?? [];
-      table.push(row);
+      const stored = { id: `${currentTable}-${table.length + 1}`, ...row };
+      table.push(stored);
       mockTables[currentTable] = table;
-      return Promise.resolve({ data: row, error: null });
+      const res = { data: stored, error: null };
+      const chain = { select: () => chain, single: () => chain, then: (r: (v: typeof res) => void) => r(res) };
+      return chain;
+    },
+    upsert: (row: Row) => {
+      const table = mockTables[currentTable] ?? [];
+      if (!table.some((r) => r.key === row.key)) table.push(row);
+      mockTables[currentTable] = table;
+      return Promise.resolve({ data: null, error: null });
     },
     update: (row: Partial<Row>) => {
       const rows = mockTables[currentTable] ?? [];
@@ -97,10 +108,23 @@ function createMockClient() {
     return { ...queryMethods, select: () => queryMethods };
   };
 
-  return { auth, from };
+  const storage = {
+    from: () => ({
+      upload: (path: string) => {
+        if (mockUploadFails) return Promise.resolve({ data: null, error: { message: "fail" } });
+        uploadedPaths.push(path);
+        return Promise.resolve({ data: { path }, error: null });
+      },
+      remove: () => Promise.resolve({ data: null, error: null }),
+    }),
+  };
+
+  return { auth, from, storage };
 }
 
 let mockCurrentUser: { id: string; email: string } | null = null;
+let mockUploadFails = false;
+const uploadedPaths: string[] = [];
 
 vi.mock("@/lib/supabase/server", () => ({
   createClient: () => createMockClient(),
@@ -129,67 +153,73 @@ describe("unit-actions", () => {
   });
 
   describe("createUnit", () => {
-    test("creates a unit and redirects to the list", async () => {
+    const image = () => new File([new Uint8Array([1, 2, 3])], "unit.jpg", { type: "image/jpeg" });
+    const valid = () => {
       const fd = makeFormData({
         customer_name: "أحمد محمد",
         phone: "01001234567",
         compound_name: "كمبوند النخيل",
-        area: "150م",
         building_number: "12",
-        finishing_status: "full",
-        rent_sale: "sale",
-        unit_type: "apartment",
-        cash_required: "500000",
-        remaining: "200000",
-        last_contact_date: "2026-07-15",
-        additional_notes: "ملاحظة",
-        feedback: "إيجابي",
+        unit_number: "304",
       });
+      fd.append("images", image());
+      return fd;
+    };
 
-      await expect(createUnit(fd)).rejects.toThrow("NEXT_REDIRECT");
+    beforeEach(() => {
+      mockUploadFails = false;
+      uploadedPaths.length = 0;
+    });
+
+    test("creates a unit with building number, unit number and images, then redirects", async () => {
+      await expect(createUnit(valid())).rejects.toThrow("NEXT_REDIRECT");
       expect(mockRedirect).toHaveBeenCalledWith("/ar/properties");
       expect(mockTables.units).toHaveLength(1);
-      expect(mockTables.units[0].customer_name).toBe("أحمد محمد");
-      expect(mockTables.units[0].phone).toBe("01001234567");
+      expect(mockTables.units[0].building_number).toBe("12");
+      expect(mockTables.units[0].custom_fields).toEqual({ unit_number: "304" });
       expect(mockTables.units[0].created_by).toBe("550e8400-e29b-41d4-a716-446655440001");
+      expect(mockTables.unit_gallery_sections).toHaveLength(1);
+      expect(mockTables.unit_gallery_images).toHaveLength(1);
+      expect(uploadedPaths).toHaveLength(1);
+      expect(mockTables.unit_column_config?.some((c) => c.key === "unit_number")).toBe(true);
     });
 
-    test("redirects to login when user is unauthenticated", async () => {
+    test("rejects when building number is missing", async () => {
+      const fd = valid();
+      fd.delete("building_number");
+      expect(await createUnit(fd)).toEqual({ error: "building-number-required" });
+      expect(mockTables.units ?? []).toHaveLength(0);
+    });
+
+    test("rejects when unit number is missing", async () => {
+      const fd = valid();
+      fd.delete("unit_number");
+      expect(await createUnit(fd)).toEqual({ error: "unit-number-required" });
+      expect(mockTables.units ?? []).toHaveLength(0);
+    });
+
+    test("rejects when no image is uploaded", async () => {
+      const fd = valid();
+      fd.delete("images");
+      expect(await createUnit(fd)).toEqual({ error: "images-required" });
+      expect(mockTables.units ?? []).toHaveLength(0);
+    });
+
+    test("rolls back the unit when every image upload fails", async () => {
+      mockUploadFails = true;
+      expect(await createUnit(valid())).toEqual({ error: "upload-failed" });
+      expect(mockTables.units).toHaveLength(0);
+    });
+
+    test("returns unauthorized when user is unauthenticated", async () => {
       mockCurrentUser = null;
-      const fd = makeFormData({
-        customer_name: "test",
-        phone: "01000000000",
-        rent_sale: "sale",
-        unit_type: "apartment",
-      });
-      await expect(createUnit(fd)).rejects.toThrow("NEXT_REDIRECT");
-      expect(mockRedirect).toHaveBeenCalledWith("/ar/auth/login");
+      expect(await createUnit(valid())).toEqual({ error: "unauthorized" });
     });
 
-    test("fails when customer_name is missing", async () => {
-      const fd = makeFormData({ phone: "01000000000", rent_sale: "sale", unit_type: "apartment" });
-      await expect(createUnit(fd)).rejects.toThrow("NEXT_REDIRECT");
-      expect(mockRedirect).toHaveBeenCalledWith("/ar/properties/new?error=validation");
-    });
-
-    test("fails when phone is missing", async () => {
-      const fd = makeFormData({ customer_name: "test", rent_sale: "sale", unit_type: "apartment" });
-      await expect(createUnit(fd)).rejects.toThrow("NEXT_REDIRECT");
-      expect(mockRedirect).toHaveBeenCalledWith("/ar/properties/new?error=validation");
-    });
-
-    test("stores custom_fields JSONB", async () => {
-      const fd = makeFormData({
-        customer_name: "Mohamed",
-        phone: "01000000000",
-        compound_name: "test compound",
-        rent_sale: "sale",
-        unit_type: "apartment",
-      });
-      fd.append("custom_fields", JSON.stringify({ extra_field: "custom value" }));
-
-      await expect(createUnit(fd)).rejects.toThrow("NEXT_REDIRECT");
-      expect(mockTables.units[0].custom_fields).toEqual({ extra_field: "custom value" });
+    test("fails validation when customer_name is missing", async () => {
+      const fd = valid();
+      fd.delete("customer_name");
+      expect(await createUnit(fd)).toEqual({ error: "validation" });
     });
   });
 

@@ -10,7 +10,6 @@ const groups = [
     titleAr: "البيانات",
     color: "emerald",
     items: [
-      { keys: ["Alt", "N"], desc: "New row", descAr: "صف جديد" },
       { keys: ["Alt", "D"], desc: "Copy cell above", descAr: "نسخ الخلية أعلاه" },
     ],
   },

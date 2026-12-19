@@ -10,7 +10,7 @@ import { Tooltip, TooltipTrigger, TooltipContent, TooltipProvider } from "@/comp
 import { updateColumnOrder, renameColumnConfig } from "@/lib/unit-config-actions";
 import type { ColumnConfig } from "@/lib/unit-config";
 import { CellOptionModal } from "@/components/units/cell-option-modal";
-import { updateUnitField, quickCreateUnit, deleteUnit, highlightRow, type UnitRow } from "@/lib/unit-actions";
+import { updateUnitField, deleteUnit, highlightRow, type UnitRow } from "@/lib/unit-actions";
 import { useRealtime } from "@/components/providers/realtime-provider";
 import { PresenceTd } from "@/components/realtime/presence-td";
 import { TableCellContextMenu, type CellInfo } from "@/components/realtime/table-cell-context-menu";
@@ -578,12 +578,6 @@ export function UnitTable({ columns, units: serverUnits, locale, isAdmin, userId
           const val = prev[colKey];
           return (val != null && val !== "") ? String(val) : null;
         });
-      }
-      if (e.altKey && e.key === "n") {
-        e.preventDefault();
-        quickCreateUnit(userId).then((newUnit) => {
-          setLocalUnits((prev) => [newUnit, ...prev]);
-        }).catch(() => {});
       }
       if (e.altKey && (e.key === "g" || e.key === "h")) {
         e.preventDefault();
