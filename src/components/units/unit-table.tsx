@@ -104,7 +104,7 @@ interface UnitTableProps {
   isAdmin: boolean;
   userId: string;
   employeeMap: Map<string, string>;
-  uniqueValues: { finishing_status: string[]; rent_sale: string[]; unit_type: string[] };
+  uniqueValues: { finishing_status: string[]; rent_sale: string[]; unit_type: string[]; compound_name?: string[] };
   duplicatePhones: Set<string>;
 }
 
@@ -197,7 +197,7 @@ interface TableRowProps {
   userId: string;
   onContextMenu: (e: React.MouseEvent, info: CellInfo) => void;
   employeeMap: Map<string, string>;
-  uniqueValues: { finishing_status: string[]; rent_sale: string[]; unit_type: string[] };
+  uniqueValues: { finishing_status: string[]; rent_sale: string[]; unit_type: string[]; compound_name?: string[] };
   editing: { uid: string; colId: string } | null;
   cellEdit: (uid: string, colId: string) => void;
   editCancel: () => void;
@@ -671,6 +671,8 @@ export function UnitTable({ columns, units: serverUnits, locale, isAdmin, userId
       key === "finishing_status" ? (uniqueValues.finishing_status || []).map((v) => ({ value: v, label: v })) :
       key === "rent_sale" ? (uniqueValues.rent_sale || []).map((v) => ({ value: v, label: v })) :
       key === "unit_type" ? (uniqueValues.unit_type || []).map((v) => ({ value: v, label: v })) :
+      // Only admins may type a new compound name; everyone else picks an existing one.
+      key === "compound_name" && !isAdmin ? (uniqueValues.compound_name || []).map((v) => ({ value: v, label: v })) :
       undefined;
     const editType = options ? "select" : (key === "cash_required" || key === "remaining" ? "number" : key === "last_contact_date" || col.type === "date" ? "date" : col.type === "number" ? "number" : "text");
     const ltr = key === "phone" || key === "cash_required" || key === "remaining" || key === "last_contact_date";

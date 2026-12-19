@@ -11,6 +11,13 @@ interface UnitDynamicSelectProps {
   onChange: (value: string) => void;
   placeholder?: string;
   category: string;
+  /**
+   * dynamic (default): pick or add a new option to the dropdown table.
+   * free: any typed text is the value; options are suggestions only.
+   * strict: value must be one of the options; typing only filters.
+   */
+  mode?: "dynamic" | "free" | "strict";
+  invalid?: boolean;
 }
 
 export function UnitDynamicSelect({
@@ -19,12 +26,18 @@ export function UnitDynamicSelect({
   onChange,
   placeholder,
   category,
+  mode = "dynamic",
+  invalid = false,
 }: UnitDynamicSelectProps) {
   const t = useTranslations("Properties");
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState(value);
   const [localOptions, setLocalOptions] = useState(options);
   const inputRef = useRef<HTMLInputElement>(null);
+  const modeRef = useRef(mode);
+  const valueRef = useRef(value);
+  modeRef.current = mode;
+  valueRef.current = value;
   const wrapperRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -39,6 +52,8 @@ export function UnitDynamicSelect({
     const handleClick = (e: MouseEvent) => {
       if (wrapperRef.current && !wrapperRef.current.contains(e.target as Node)) {
         setOpen(false);
+        // Strict: discard text that is not a chosen option.
+        if (modeRef.current === "strict") setSearch(valueRef.current);
       }
     };
     document.addEventListener("mousedown", handleClick);
@@ -49,7 +64,7 @@ export function UnitDynamicSelect({
     ? localOptions.filter((o) => o.toLowerCase().includes(search.toLowerCase()))
     : localOptions;
 
-  const isNew = search && !localOptions.some((o) => o.toLowerCase() === search.toLowerCase());
+  const isNew = mode === "dynamic" && search && !localOptions.some((o) => o.toLowerCase() === search.toLowerCase());
 
   const selectOption = useCallback(
     (val: string) => {
@@ -74,8 +89,10 @@ export function UnitDynamicSelect({
       e.preventDefault();
       if (isNew) {
         handleAddNew();
-      } else if (filtered.length > 0) {
+      } else if (filtered.length > 0 && mode !== "free") {
         selectOption(filtered[0]);
+      } else {
+        setOpen(false);
       }
     }
     if (e.key === "Escape") {
@@ -91,12 +108,14 @@ export function UnitDynamicSelect({
         value={search}
         onChange={(e) => {
           setSearch(e.target.value);
+          if (mode === "free") onChange(e.target.value);
           setOpen(true);
         }}
         onFocus={() => setOpen(true)}
         onKeyDown={handleKeyDown}
         placeholder={placeholder}
-        className="flex h-8 w-full rounded-md border border-input bg-transparent px-2.5 py-1 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+        aria-invalid={invalid || undefined}
+        className="flex h-8 w-full rounded-md border border-input aria-invalid:border-destructive bg-transparent px-2.5 py-1 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
       />
       {open && (
         <div className="absolute z-50 mt-1 max-h-48 w-full overflow-y-auto rounded-md border border-input bg-popover p-1 shadow-md">

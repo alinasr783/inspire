@@ -208,7 +208,7 @@ export function PropertiesClient({
         isAdmin={isAdmin}
         userId={userId}
         employeeMap={employeeMap}
-        uniqueValues={{ finishing_status: uniqueFinishing, rent_sale: uniqueRentSale, unit_type: uniqueUnitType }}
+        uniqueValues={{ finishing_status: uniqueFinishing, rent_sale: uniqueRentSale, unit_type: uniqueUnitType, compound_name: uniqueCompounds }}
         duplicatePhones={duplicatePhones}
       />
 

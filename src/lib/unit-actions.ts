@@ -97,10 +97,50 @@ const unitSchema = z.object({
   custom_fields: z.record(z.string(), z.any()).optional().default({}),
 });
 
+/* ── Compound name: non-admins may only pick an existing value; admins may type anything ── */
+
+async function compoundExists(admin: ReturnType<typeof createAdminClient>, name: string): Promise<boolean> {
+  const { data } = await admin.from("units").select("id").eq("compound_name", name.trim()).limit(1);
+  return (data ?? []).length > 0;
+}
+
+async function isAdminUser(admin: ReturnType<typeof createAdminClient>, userId: string): Promise<boolean> {
+  const { data } = await admin.from("profiles").select("role").eq("id", userId).single();
+  return data?.role === "admin";
+}
+
+/** Unique compound names already used in the units table + whether the current user may add new ones. */
+export async function getCompoundNameOptions(): Promise<{ options: string[]; canAddNew: boolean }> {
+  const supabase = await createClient();
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) return { options: [], canAddNew: false };
+
+  const admin = createAdminClient();
+  const names = new Set<string>();
+  const PAGE = 1000;
+  for (let from = 0; ; from += PAGE) {
+    const { data, error } = await admin
+      .from("units")
+      .select("compound_name")
+      .not("compound_name", "is", null)
+      .neq("compound_name", "")
+      .order("compound_name", { ascending: true })
+      .range(from, from + PAGE - 1);
+    if (error || !data) break;
+    for (const r of data as { compound_name: string }[]) {
+      const v = r.compound_name.trim();
+      if (v) names.add(v);
+    }
+    if (data.length < PAGE) break;
+  }
+
+  return { options: [...names].sort((a, b) => a.localeCompare(b, "ar")), canAddNew: await isAdminUser(admin, user.id) };
+}
+
 const UNIT_NUMBER_KEY = "unit_number";
 const UNIT_IMAGES_SECTION = "صور العقار";
 
-export type CreateUnitResult = { error: "unauthorized" | "building-number-required" | "unit-number-required" | "images-required" | "validation" | "create-failed" | "upload-failed" };
+export type CreateUnitResult = { error: "unauthorized" | "compound-not-allowed" | "building-number-required" | "unit-number-required" | "images-required" | "validation" | "create-failed" | "upload-failed" };
 
 export async function createUnit(formData: FormData): Promise<CreateUnitResult | void> {
   const locale = await getLocale();
@@ -146,6 +186,10 @@ export async function createUnit(formData: FormData): Promise<CreateUnitResult |
   }
 
   const admin = createAdminClient();
+
+  if (!(await isAdminUser(admin, user.id)) && !(await compoundExists(admin, parsed.data.compound_name))) {
+    return { error: "compound-not-allowed" };
+  }
 
   // Make sure the unit-number column exists so it shows in the properties table.
   await admin
@@ -272,7 +316,7 @@ export async function updateUnit(id: string, formData: FormData) {
   const admin = createAdminClient();
   const { data: existing } = await admin
     .from("units")
-    .select("created_by, assigned_employee, backup_employee")
+    .select("created_by, assigned_employee, backup_employee, compound_name")
     .eq("id", id)
     .single();
 
@@ -293,6 +337,15 @@ export async function updateUnit(id: string, formData: FormData) {
 
   if (!isAdmin && !isOwner && !isAssigned && !isBackup) {
     redirect(`/${locale}/properties/${id}?error=unauthorized`);
+  }
+
+  // Non-admins cannot introduce a new compound name (keeping the current one is fine).
+  if (
+    !isAdmin &&
+    parsed.data.compound_name !== (existing.compound_name ?? "").trim() &&
+    !(await compoundExists(admin, parsed.data.compound_name))
+  ) {
+    redirect(`/${locale}/properties/${id}?error=validation`);
   }
 
   const updateData: Record<string, unknown> = {
@@ -453,6 +506,12 @@ export async function updateUnitField(unitId: string, field: string, value: stri
   }
 
   const strValue = String(value ?? "");
+
+  if (field === "compound_name" && !isAdmin) {
+    const v = strValue.trim();
+    if (!v || !(await compoundExists(admin, v))) throw new Error("invalid-option");
+  }
+
   const numericFields = ["cash_required", "remaining"];
   let updateValue: unknown = value;
   if (numericFields.includes(field)) {

@@ -10,7 +10,7 @@ import { ImageIcon, X } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
-import { createUnit, updateUnit } from "@/lib/unit-actions";
+import { createUnit, updateUnit, getCompoundNameOptions } from "@/lib/unit-actions";
 import { getUnitDropdownOptions } from "@/lib/unit-dropdown-actions";
 import { getAllEmployees } from "@/lib/client-dropdown-actions";
 import { UnitDynamicSelect } from "@/components/units/unit-dynamic-select";
@@ -58,6 +58,7 @@ const CREATE_ERRORS: Record<string, string> = {
   "unit-number-required": "رقم الوحدة مطلوب",
   "images-required": "يجب رفع صورة واحدة على الأقل للعقار",
   "upload-failed": "تعذّر رفع صور العقار، حاول مرة أخرى",
+  "compound-not-allowed": "اختر اسم الكمبوند من القائمة — إضافة اسم جديد متاحة للأدمن فقط",
 };
 
 const selectClass = "flex h-8 w-full rounded-lg border border-input bg-transparent px-2.5 py-1 text-sm text-foreground [&>option]:text-foreground [&>option]:bg-background";
@@ -101,8 +102,10 @@ export function UnitForm({ mode, defaultValues, unitId, allColumns, customFieldV
 
   const [dropdownOptions, setDropdownOptions] = useState<Record<string, string[]>>({});
   const [employees, setEmployees] = useState<{ id: string; name: string }[]>([]);
+  const [compounds, setCompounds] = useState<{ options: string[]; canAddNew: boolean }>({ options: [], canAddNew: false });
 
   useEffect(() => {
+    getCompoundNameOptions().then(setCompounds).catch(() => {});
     Promise.all([
       getUnitDropdownOptions("finishing_status"),
       getUnitDropdownOptions("rent_sale"),
@@ -223,8 +226,16 @@ export function UnitForm({ mode, defaultValues, unitId, allColumns, customFieldV
           return (
             <div key={key} className="space-y-2">
               <Label htmlFor={key}>{col.label_ar} *</Label>
-              <Input id={key} {...register(key)} />
-              {errors.compound_name && <p className="text-sm text-destructive">{t("errors.createFailed")}</p>}
+              <UnitDynamicSelect
+                options={compounds.options}
+                value={watch(key) ?? ""}
+                onChange={(val) => setValue(key, val, { shouldValidate: !!errors.compound_name })}
+                category={key}
+                placeholder={compounds.canAddNew ? col.label_ar : "اختر من القائمة"}
+                mode={compounds.canAddNew ? "free" : "strict"}
+                invalid={!!errors.compound_name}
+              />
+              {errors.compound_name && <p className="text-sm text-destructive">اختر اسم الكمبوند</p>}
             </div>
           );
         case "area":

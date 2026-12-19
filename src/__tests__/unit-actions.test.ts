@@ -89,6 +89,7 @@ function createMockClient() {
       return queryMethods;
     },
     in: () => queryMethods,
+    limit: () => queryMethods,
   };
 
   const auth = {
@@ -169,46 +170,64 @@ describe("unit-actions", () => {
     beforeEach(() => {
       mockUploadFails = false;
       uploadedPaths.length = 0;
+      // An existing unit in the same compound, so non-admins can pick it.
+      mockTables.units = [{ id: "existing", compound_name: "كمبوند النخيل" }];
     });
 
     test("creates a unit with building number, unit number and images, then redirects", async () => {
       await expect(createUnit(valid())).rejects.toThrow("NEXT_REDIRECT");
       expect(mockRedirect).toHaveBeenCalledWith("/ar/properties");
-      expect(mockTables.units).toHaveLength(1);
-      expect(mockTables.units[0].building_number).toBe("12");
-      expect(mockTables.units[0].custom_fields).toEqual({ unit_number: "304" });
-      expect(mockTables.units[0].created_by).toBe("550e8400-e29b-41d4-a716-446655440001");
+      expect(mockTables.units).toHaveLength(2);
+      const created = mockTables.units[1];
+      expect(created.building_number).toBe("12");
+      expect(created.custom_fields).toEqual({ unit_number: "304" });
+      expect(created.created_by).toBe("550e8400-e29b-41d4-a716-446655440001");
       expect(mockTables.unit_gallery_sections).toHaveLength(1);
       expect(mockTables.unit_gallery_images).toHaveLength(1);
       expect(uploadedPaths).toHaveLength(1);
       expect(mockTables.unit_column_config?.some((c) => c.key === "unit_number")).toBe(true);
     });
 
+    test("non-admin cannot use a compound name that does not exist yet", async () => {
+      const fd = valid();
+      fd.set("compound_name", "كمبوند جديد");
+      expect(await createUnit(fd)).toEqual({ error: "compound-not-allowed" });
+      expect(mockTables.units).toHaveLength(1);
+    });
+
+    test("admin can add a new compound name as free text", async () => {
+      mockTables.profiles = [{ id: "550e8400-e29b-41d4-a716-446655440001", role: "admin" }];
+      const fd = valid();
+      fd.set("compound_name", "كمبوند جديد");
+      await expect(createUnit(fd)).rejects.toThrow("NEXT_REDIRECT");
+      expect(mockTables.units[1].compound_name).toBe("كمبوند جديد");
+    });
+
     test("rejects when building number is missing", async () => {
       const fd = valid();
       fd.delete("building_number");
       expect(await createUnit(fd)).toEqual({ error: "building-number-required" });
-      expect(mockTables.units ?? []).toHaveLength(0);
+      expect(mockTables.units).toHaveLength(1);
     });
 
     test("rejects when unit number is missing", async () => {
       const fd = valid();
       fd.delete("unit_number");
       expect(await createUnit(fd)).toEqual({ error: "unit-number-required" });
-      expect(mockTables.units ?? []).toHaveLength(0);
+      expect(mockTables.units).toHaveLength(1);
     });
 
     test("rejects when no image is uploaded", async () => {
       const fd = valid();
       fd.delete("images");
       expect(await createUnit(fd)).toEqual({ error: "images-required" });
-      expect(mockTables.units ?? []).toHaveLength(0);
+      expect(mockTables.units).toHaveLength(1);
     });
 
     test("rolls back the unit when every image upload fails", async () => {
       mockUploadFails = true;
       expect(await createUnit(valid())).toEqual({ error: "upload-failed" });
-      expect(mockTables.units).toHaveLength(0);
+      expect(mockTables.units).toHaveLength(1);
     });
 
     test("returns unauthorized when user is unauthenticated", async () => {
@@ -235,6 +254,7 @@ describe("unit-actions", () => {
           unit_type: "apartment",
           created_by: "550e8400-e29b-41d4-a716-446655440001",
         },
+        { id: "unit-2", compound_name: "جديد" },
       ];
 
       const fd = makeFormData({
@@ -249,6 +269,16 @@ describe("unit-actions", () => {
       expect(mockRedirect).toHaveBeenCalledWith("/ar/properties/unit-1");
       expect(mockTables.units[0].customer_name).toBe("محدث");
       expect(mockTables.units[0].phone).toBe("01001111111");
+    });
+
+    test("non-admin cannot change the compound to a name that does not exist", async () => {
+      mockTables.units = [
+        { id: "unit-1", customer_name: "قديم", phone: "01000000000", compound_name: "قديم", created_by: "550e8400-e29b-41d4-a716-446655440001" },
+      ];
+      const fd = makeFormData({ customer_name: "قديم", phone: "01000000000", compound_name: "غير موجود" });
+      await expect(updateUnit("unit-1", fd)).rejects.toThrow("NEXT_REDIRECT");
+      expect(mockRedirect).toHaveBeenCalledWith("/ar/properties/unit-1?error=validation");
+      expect(mockTables.units[0].compound_name).toBe("قديم");
     });
 
     test("redirects unauthorized when user is not the owner", async () => {
