@@ -37,7 +37,7 @@ function DesktopConfirmDialog({
         onClick={() => onOpenChange(false)}
       />
       <div
-        className="fixed start-1/2 top-1/2 z-50 w-[calc(100vw-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-xl border bg-card p-6 text-card-foreground shadow-lg"
+        className="fixed start-1/2 top-1/2 z-50 w-[calc(100vw-2rem)] max-w-md -translate-x-1/2 rtl:translate-x-1/2 -translate-y-1/2 rounded-xl border bg-card p-6 text-card-foreground shadow-lg"
       >
         <h2 className="text-lg font-semibold leading-none tracking-tight">
           {title}

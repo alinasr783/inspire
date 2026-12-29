@@ -4,7 +4,6 @@ import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import type { UnitRow } from "@/lib/unit-actions";
 import type { ClientRow } from "@/lib/client-actions";
-import type { DealRow } from "@/lib/deal-actions";
 import type { TaskRow, EmployeeRow } from "@/lib/task-types";
 import type { DeviceRow } from "@/lib/device-actions";
 import type { DealRow as FinanceDealRow } from "@/lib/finance-types";
@@ -66,23 +65,6 @@ export async function queryCompanyClients(): Promise<ClientRow[]> {
   if (!isAdmin) query = query.eq("assigned_employee", user.id);
   const { data } = await query;
   return (data ?? []) as ClientRow[];
-}
-
-export async function queryDeals(): Promise<DealRow[]> {
-  const supabase = await createClient();
-  const { data: { user } } = await supabase.auth.getUser();
-  if (!user) return [];
-
-  const admin = createAdminClient();
-  const { data } = await admin
-    .from("generated_deals")
-    .select(`
-      *,
-      client:clients!inner(id, customer_name, phone, unit_type, budget_from, budget_to, preferred_area, bedrooms),
-      unit:units!inner(id, customer_name, phone, area, building_number, compound_name, finishing_status, rent_sale, unit_type, cash_required, remaining)
-    `)
-    .order("final_score", { ascending: false });
-  return (data ?? []) as unknown as DealRow[];
 }
 
 export async function queryDailyWorkLogs(

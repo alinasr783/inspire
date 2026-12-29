@@ -13,7 +13,6 @@ import {
 import { cn } from "@/lib/utils";
 import type { ClientRow } from "@/lib/client-actions";
 import type { UnitRow } from "@/lib/unit-actions";
-import type { DealRow } from "@/lib/deal-actions";
 
 const STATUS_MAP: Record<string, { className: string }> = {
   upcoming: { className: "bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-200" },
@@ -113,9 +112,14 @@ export default async function VisitDetailPage({
     .select("*")
     .eq("client_id", clientId)
     .eq("property_id", unitId)
+    .order("created_at", { ascending: false })
+    .limit(1)
     .maybeSingle();
 
-  const dealData = deal as DealRow | null;
+  const dealData = deal as Record<
+    "final_score" | "budget_match" | "unit_type_match" | "bedrooms_match" | "freshness_score" | "ai_score",
+    number
+  > | null;
 
   const tDeals = await getTranslations("Deals");
 
@@ -378,7 +382,7 @@ export default async function VisitDetailPage({
               <ScoreBadge label={tDeals("unitTypeMatch")} value={n(dealData.unit_type_match)} />
               <ScoreBadge label={tDeals("bedroomsMatch")} value={n(dealData.bedrooms_match)} />
               <ScoreBadge label={tDeals("freshnessScore")} value={n(dealData.freshness_score)} />
-              <ScoreBadge label={tDeals("aiScore")} value={n(dealData.ai_score)} />
+              {n(dealData.ai_score) > 0 && <ScoreBadge label={tDeals("aiScore")} value={n(dealData.ai_score)} />}
             </div>
           </CardContent>
         </Card>

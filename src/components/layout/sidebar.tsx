@@ -12,7 +12,6 @@ import { usePendingCount } from "@/components/providers/pending-count-provider";
 import { prefetchUnits } from "@/hooks/queries/use-units-query";
 import { prefetchClients } from "@/hooks/queries/use-clients-query";
 import { prefetchCompanyClients } from "@/hooks/queries/use-company-clients-query";
-import { prefetchDeals } from "@/hooks/queries/use-deals-query";
 import { prefetchTasks } from "@/hooks/queries/use-tasks-query";
 import { prefetchDevices } from "@/hooks/queries/use-devices-query";
 import { prefetchEmployees } from "@/hooks/queries/use-employees-query";
@@ -25,7 +24,6 @@ const prefetchMap: Record<string, (qc: ReturnType<typeof useQueryClient>) => voi
   properties: prefetchUnits,
   clients: prefetchClients,
   companyClients: prefetchCompanyClients,
-  deals: prefetchDeals,
   tasks: prefetchTasks,
   devices: prefetchDevices,
   users: prefetchEmployees,
